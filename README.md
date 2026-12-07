@@ -8,6 +8,9 @@ This project parses KeYmaera X differential dynamic logic (dL) models and genera
 
 ```text
 AST_parser_2/                    # Lexer, parser, AST, generator, and Gymnasium template
+test/input/main/                 # Parser regression inputs
+test/output_AST/main/            # Expected parser AST snapshots
+test/output_python/main/         # Expected generated Gym source snapshots
 scripts/
   train_ppo_test1.py             # Test 1 robot-safety experiment
   train_ppo_car2.py              # Car 2 waypoint-reaching experiment
@@ -31,6 +34,25 @@ README.md                        # Setup and experiment instructions
 ```
 
 Generated environment modules are written to the repository root by default (or to the path provided to the script). Training outputs are saved under the selected model and log directories.
+
+### Parser regression tests
+
+The regression suite compares the complete parsed AST and generated Gym source
+for each `.txt` and `.kyx` model in `test/input/main/` against the snapshots in
+`test/output_AST/main/` and `test/output_python/main/`. It also compiles each
+generated source file. Run it from the repository root with the dependencies
+from `requirements.txt` installed:
+
+```powershell
+python -m unittest discover -s test -p test_parser_regression.py
+```
+
+Snapshots record current output, including existing limitations; they do not
+establish that a model was interpreted correctly or test environment runtime
+behavior. When an output change is
+intentional, update the snapshots with `python test\test_parser_regression.py --update-snapshots`
+and review both the AST and generated source diffs. Add snapshots for new inputs
+and remove obsolete snapshots when inputs are removed.
 
 ## 3. Prerequisites & Installation
 

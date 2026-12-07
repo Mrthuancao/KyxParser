@@ -1268,6 +1268,7 @@ class KeYmaeraGymEnv(gym.Env):
             cursor,
         )
 
+    # TODO: Change the function name to _execute_controller_node because it specifically executes the controller's hybrid program node
     def _execute_hp_node(
         self,
         hp_node: HybridProgram,
@@ -2040,7 +2041,7 @@ class KeYmaeraGymEnv(gym.Env):
         # The public render method just calls the internal _render_frame
         # which handles the different modes.
         return self._render_frame()
-
+  
     def close(self):
         pass
 """

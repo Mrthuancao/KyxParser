@@ -1,0 +1,2902 @@
+{
+  "_type": "KeYmaeraModel",
+  "entries": [
+    {
+      "_type": "ArchiveEntry",
+      "definitions": {
+        "_type": "DefinitionsBlock",
+        "defs": [
+          {
+            "_type": "FuncDef",
+            "annotations": {},
+            "args": [],
+            "body": {
+              "_type": "Literal",
+              "value": 0.0
+            },
+            "name": "accelerate",
+            "type": "Real"
+          },
+          {
+            "_type": "FuncDef",
+            "annotations": {},
+            "args": [],
+            "body": {
+              "_type": "Literal",
+              "value": 1.0
+            },
+            "name": "ebrakeact",
+            "type": "Real"
+          },
+          {
+            "_type": "FuncDef",
+            "annotations": {},
+            "args": [],
+            "body": {
+              "_type": "Literal",
+              "value": 2.0
+            },
+            "name": "ebrakefull",
+            "type": "Real"
+          },
+          {
+            "_type": "FuncDef",
+            "annotations": {},
+            "args": [],
+            "body": {
+              "_type": "Literal",
+              "value": 3.0
+            },
+            "name": "normalPI",
+            "type": "Real"
+          },
+          {
+            "_type": "FuncDef",
+            "annotations": {},
+            "args": [],
+            "body": {
+              "_type": "Literal",
+              "value": 4.0
+            },
+            "name": "sbrakeact",
+            "type": "Real"
+          },
+          {
+            "_type": "FuncDef",
+            "annotations": {},
+            "args": [],
+            "body": {
+              "_type": "Literal",
+              "value": 5.0
+            },
+            "name": "sbrakefull",
+            "type": "Real"
+          },
+          {
+            "_type": "PredDef",
+            "annotations": {
+              "safety": {
+                "on_failure": "truncate:status=failure",
+                "on_success": "continue:status=none",
+                "penalty": -100
+              }
+            },
+            "args": [],
+            "body": {
+              "_type": "BinaryFormulaOp",
+              "left": {
+                "_type": "BinaryFormulaOp",
+                "left": {
+                  "_type": "BinaryFormulaOp",
+                  "left": {
+                    "_type": "BinaryFormulaOp",
+                    "left": {
+                      "_type": "BinaryFormulaOp",
+                      "left": {
+                        "_type": "BinaryFormulaOp",
+                        "left": {
+                          "_type": "BinaryFormulaOp",
+                          "left": {
+                            "_type": "Comparison",
+                            "left": {
+                              "_type": "UnaryTermOp",
+                              "op": "-",
+                              "operand": {
+                                "_type": "Literal",
+                                "value": 500.0
+                              }
+                            },
+                            "op": "<=",
+                            "right": {
+                              "_type": "VarRef",
+                              "name": "x"
+                            }
+                          },
+                          "op": "&",
+                          "right": {
+                            "_type": "Comparison",
+                            "left": {
+                              "_type": "VarRef",
+                              "name": "x"
+                            },
+                            "op": "<=",
+                            "right": {
+                              "_type": "Literal",
+                              "value": 500.0
+                            }
+                          }
+                        },
+                        "op": "&",
+                        "right": {
+                          "_type": "Comparison",
+                          "left": {
+                            "_type": "Literal",
+                            "value": 5.0
+                          },
+                          "op": "<=",
+                          "right": {
+                            "_type": "VarRef",
+                            "name": "v"
+                          }
+                        }
+                      },
+                      "op": "&",
+                      "right": {
+                        "_type": "Comparison",
+                        "left": {
+                          "_type": "VarRef",
+                          "name": "v"
+                        },
+                        "op": "<=",
+                        "right": {
+                          "_type": "Literal",
+                          "value": 65.0
+                        }
+                      }
+                    },
+                    "op": "&",
+                    "right": {
+                      "_type": "Comparison",
+                      "left": {
+                        "_type": "Literal",
+                        "value": 0.0
+                      },
+                      "op": "<=",
+                      "right": {
+                        "_type": "VarRef",
+                        "name": "t"
+                      }
+                    }
+                  },
+                  "op": "&",
+                  "right": {
+                    "_type": "Comparison",
+                    "left": {
+                      "_type": "VarRef",
+                      "name": "t"
+                    },
+                    "op": "<=",
+                    "right": {
+                      "_type": "Literal",
+                      "value": 2.5
+                    }
+                  }
+                },
+                "op": "&",
+                "right": {
+                  "_type": "Comparison",
+                  "left": {
+                    "_type": "Literal",
+                    "value": 0.0
+                  },
+                  "op": "<=",
+                  "right": {
+                    "_type": "VarRef",
+                    "name": "mode"
+                  }
+                }
+              },
+              "op": "&",
+              "right": {
+                "_type": "Comparison",
+                "left": {
+                  "_type": "VarRef",
+                  "name": "mode"
+                },
+                "op": "<=",
+                "right": {
+                  "_type": "Literal",
+                  "value": 5.0
+                }
+              }
+            },
+            "name": "cruiseSafe",
+            "type": "Bool"
+          },
+          {
+            "_type": "PredDef",
+            "annotations": {
+              "progress": {
+                "on_failure": "continue:status=none",
+                "on_success": "continue:status=none",
+                "reward": 10,
+                "shape": "{-abs(v - 25)}"
+              }
+            },
+            "args": [],
+            "body": {
+              "_type": "Comparison",
+              "left": {
+                "_type": "FunctionCall",
+                "args": [
+                  {
+                    "_type": "BinaryTermOp",
+                    "left": {
+                      "_type": "VarRef",
+                      "name": "v"
+                    },
+                    "op": "-",
+                    "right": {
+                      "_type": "Literal",
+                      "value": 25.0
+                    }
+                  }
+                ],
+                "name": "abs"
+              },
+              "op": "<=",
+              "right": {
+                "_type": "Literal",
+                "value": 1.0
+              }
+            },
+            "name": "nearTargetSpeed",
+            "type": "Bool"
+          },
+          {
+            "_type": "HPDef",
+            "annotations": {},
+            "body": {
+              "_type": "HPBlock",
+              "program": {
+                "_type": "Choice",
+                "left": {
+                  "_type": "Assignment",
+                  "expr": {
+                    "_type": "FunctionCall",
+                    "args": [],
+                    "name": "ebrakeact"
+                  },
+                  "var": {
+                    "_type": "VarRef",
+                    "name": "mode"
+                  }
+                },
+                "right": {
+                  "_type": "Choice",
+                  "left": {
+                    "_type": "Assignment",
+                    "expr": {
+                      "_type": "FunctionCall",
+                      "args": [],
+                      "name": "ebrakefull"
+                    },
+                    "var": {
+                      "_type": "VarRef",
+                      "name": "mode"
+                    }
+                  },
+                  "right": {
+                    "_type": "Choice",
+                    "left": {
+                      "_type": "Assignment",
+                      "expr": {
+                        "_type": "FunctionCall",
+                        "args": [],
+                        "name": "sbrakeact"
+                      },
+                      "var": {
+                        "_type": "VarRef",
+                        "name": "mode"
+                      }
+                    },
+                    "right": {
+                      "_type": "Choice",
+                      "left": {
+                        "_type": "Assignment",
+                        "expr": {
+                          "_type": "FunctionCall",
+                          "args": [],
+                          "name": "sbrakefull"
+                        },
+                        "var": {
+                          "_type": "VarRef",
+                          "name": "mode"
+                        }
+                      },
+                      "right": {
+                        "_type": "Choice",
+                        "left": {
+                          "_type": "Assignment",
+                          "expr": {
+                            "_type": "FunctionCall",
+                            "args": [],
+                            "name": "normalPI"
+                          },
+                          "var": {
+                            "_type": "VarRef",
+                            "name": "mode"
+                          }
+                        },
+                        "right": {
+                          "_type": "Assignment",
+                          "expr": {
+                            "_type": "FunctionCall",
+                            "args": [],
+                            "name": "accelerate"
+                          },
+                          "var": {
+                            "_type": "VarRef",
+                            "name": "mode"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "name": "initializeMode"
+          },
+          {
+            "_type": "HPDef",
+            "annotations": {},
+            "body": {
+              "_type": "HPBlock",
+              "program": {
+                "_type": "Sequence",
+                "programs": [
+                  {
+                    "_type": "VarRef",
+                    "name": "initializeMode"
+                  },
+                  {
+                    "_type": "Assignment",
+                    "expr": {
+                      "_type": "Literal",
+                      "value": 0.0
+                    },
+                    "var": {
+                      "_type": "VarRef",
+                      "name": "t"
+                    }
+                  },
+                  {
+                    "_type": "Assignment",
+                    "expr": {
+                      "_type": "Literal",
+                      "value": 0.0
+                    },
+                    "var": {
+                      "_type": "VarRef",
+                      "name": "x"
+                    }
+                  }
+                ]
+              }
+            },
+            "name": "initialize"
+          },
+          {
+            "_type": "HPDef",
+            "annotations": {},
+            "body": {
+              "_type": "HPBlock",
+              "program": {
+                "_type": "Choice",
+                "left": {
+                  "_type": "Sequence",
+                  "programs": [
+                    {
+                      "_type": "Test",
+                      "condition": {
+                        "_type": "Comparison",
+                        "left": {
+                          "_type": "VarRef",
+                          "name": "mode"
+                        },
+                        "op": "=",
+                        "right": {
+                          "_type": "FunctionCall",
+                          "args": [],
+                          "name": "ebrakeact"
+                        }
+                      }
+                    },
+                    {
+                      "_type": "Test",
+                      "condition": {
+                        "_type": "BinaryFormulaOp",
+                        "left": {
+                          "_type": "BinaryFormulaOp",
+                          "left": {
+                            "_type": "Comparison",
+                            "left": {
+                              "_type": "Literal",
+                              "value": 40.0
+                            },
+                            "op": "<=",
+                            "right": {
+                              "_type": "VarRef",
+                              "name": "v"
+                            }
+                          },
+                          "op": "&",
+                          "right": {
+                            "_type": "Comparison",
+                            "left": {
+                              "_type": "VarRef",
+                              "name": "v"
+                            },
+                            "op": "<=",
+                            "right": {
+                              "_type": "Literal",
+                              "value": 65.0
+                            }
+                          }
+                        },
+                        "op": "&",
+                        "right": {
+                          "_type": "Comparison",
+                          "left": {
+                            "_type": "VarRef",
+                            "name": "t"
+                          },
+                          "op": "=",
+                          "right": {
+                            "_type": "Literal",
+                            "value": 2.5
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "_type": "Assignment",
+                      "expr": {
+                        "_type": "FunctionCall",
+                        "args": [],
+                        "name": "ebrakefull"
+                      },
+                      "var": {
+                        "_type": "VarRef",
+                        "name": "mode"
+                      }
+                    }
+                  ]
+                },
+                "right": {
+                  "_type": "Choice",
+                  "left": {
+                    "_type": "Sequence",
+                    "programs": [
+                      {
+                        "_type": "Test",
+                        "condition": {
+                          "_type": "Comparison",
+                          "left": {
+                            "_type": "VarRef",
+                            "name": "mode"
+                          },
+                          "op": "=",
+                          "right": {
+                            "_type": "FunctionCall",
+                            "args": [],
+                            "name": "ebrakeact"
+                          }
+                        }
+                      },
+                      {
+                        "_type": "Test",
+                        "condition": {
+                          "_type": "BinaryFormulaOp",
+                          "left": {
+                            "_type": "BinaryFormulaOp",
+                            "left": {
+                              "_type": "BinaryFormulaOp",
+                              "left": {
+                                "_type": "Comparison",
+                                "left": {
+                                  "_type": "Literal",
+                                  "value": 40.0
+                                },
+                                "op": "<=",
+                                "right": {
+                                  "_type": "VarRef",
+                                  "name": "v"
+                                }
+                              },
+                              "op": "&",
+                              "right": {
+                                "_type": "Comparison",
+                                "left": {
+                                  "_type": "VarRef",
+                                  "name": "v"
+                                },
+                                "op": "<=",
+                                "right": {
+                                  "_type": "Literal",
+                                  "value": 41.0
+                                }
+                              }
+                            },
+                            "op": "&",
+                            "right": {
+                              "_type": "Comparison",
+                              "left": {
+                                "_type": "Literal",
+                                "value": 0.0
+                              },
+                              "op": "<=",
+                              "right": {
+                                "_type": "VarRef",
+                                "name": "t"
+                              }
+                            }
+                          },
+                          "op": "&",
+                          "right": {
+                            "_type": "Comparison",
+                            "left": {
+                              "_type": "VarRef",
+                              "name": "t"
+                            },
+                            "op": "<=",
+                            "right": {
+                              "_type": "Literal",
+                              "value": 2.5
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "_type": "Assignment",
+                        "expr": {
+                          "_type": "Literal",
+                          "value": 0.0
+                        },
+                        "var": {
+                          "_type": "VarRef",
+                          "name": "t"
+                        }
+                      },
+                      {
+                        "_type": "Assignment",
+                        "expr": {
+                          "_type": "FunctionCall",
+                          "args": [],
+                          "name": "sbrakeact"
+                        },
+                        "var": {
+                          "_type": "VarRef",
+                          "name": "mode"
+                        }
+                      }
+                    ]
+                  },
+                  "right": {
+                    "_type": "Choice",
+                    "left": {
+                      "_type": "Sequence",
+                      "programs": [
+                        {
+                          "_type": "Test",
+                          "condition": {
+                            "_type": "Comparison",
+                            "left": {
+                              "_type": "VarRef",
+                              "name": "mode"
+                            },
+                            "op": "=",
+                            "right": {
+                              "_type": "FunctionCall",
+                              "args": [],
+                              "name": "ebrakeact"
+                            }
+                          }
+                        },
+                        {
+                          "_type": "Test",
+                          "condition": {
+                            "_type": "BinaryFormulaOp",
+                            "left": {
+                              "_type": "Comparison",
+                              "left": {
+                                "_type": "VarRef",
+                                "name": "t"
+                              },
+                              "op": "<",
+                              "right": {
+                                "_type": "Literal",
+                                "value": 2.5
+                              }
+                            },
+                            "op": "&",
+                            "right": {
+                              "_type": "Comparison",
+                              "left": {
+                                "_type": "VarRef",
+                                "name": "v"
+                              },
+                              "op": ">",
+                              "right": {
+                                "_type": "Literal",
+                                "value": 40.0
+                              }
+                            }
+                          }
+                        },
+                        {
+                          "_type": "Assignment",
+                          "expr": {
+                            "_type": "VarRef",
+                            "name": "mode"
+                          },
+                          "var": {
+                            "_type": "VarRef",
+                            "name": "mode"
+                          }
+                        }
+                      ]
+                    },
+                    "right": {
+                      "_type": "Choice",
+                      "left": {
+                        "_type": "Sequence",
+                        "programs": [
+                          {
+                            "_type": "Test",
+                            "condition": {
+                              "_type": "Comparison",
+                              "left": {
+                                "_type": "VarRef",
+                                "name": "mode"
+                              },
+                              "op": "=",
+                              "right": {
+                                "_type": "FunctionCall",
+                                "args": [],
+                                "name": "ebrakefull"
+                              }
+                            }
+                          },
+                          {
+                            "_type": "Test",
+                            "condition": {
+                              "_type": "BinaryFormulaOp",
+                              "left": {
+                                "_type": "BinaryFormulaOp",
+                                "left": {
+                                  "_type": "Comparison",
+                                  "left": {
+                                    "_type": "Literal",
+                                    "value": 40.0
+                                  },
+                                  "op": "<=",
+                                  "right": {
+                                    "_type": "VarRef",
+                                    "name": "v"
+                                  }
+                                },
+                                "op": "&",
+                                "right": {
+                                  "_type": "Comparison",
+                                  "left": {
+                                    "_type": "VarRef",
+                                    "name": "v"
+                                  },
+                                  "op": "<=",
+                                  "right": {
+                                    "_type": "Literal",
+                                    "value": 41.0
+                                  }
+                                }
+                              },
+                              "op": "&",
+                              "right": {
+                                "_type": "Comparison",
+                                "left": {
+                                  "_type": "VarRef",
+                                  "name": "t"
+                                },
+                                "op": "=",
+                                "right": {
+                                  "_type": "Literal",
+                                  "value": 2.5
+                                }
+                              }
+                            }
+                          },
+                          {
+                            "_type": "Assignment",
+                            "expr": {
+                              "_type": "Literal",
+                              "value": 0.0
+                            },
+                            "var": {
+                              "_type": "VarRef",
+                              "name": "t"
+                            }
+                          },
+                          {
+                            "_type": "Assignment",
+                            "expr": {
+                              "_type": "FunctionCall",
+                              "args": [],
+                              "name": "sbrakeact"
+                            },
+                            "var": {
+                              "_type": "VarRef",
+                              "name": "mode"
+                            }
+                          }
+                        ]
+                      },
+                      "right": {
+                        "_type": "Choice",
+                        "left": {
+                          "_type": "Sequence",
+                          "programs": [
+                            {
+                              "_type": "Test",
+                              "condition": {
+                                "_type": "Comparison",
+                                "left": {
+                                  "_type": "VarRef",
+                                  "name": "mode"
+                                },
+                                "op": "=",
+                                "right": {
+                                  "_type": "FunctionCall",
+                                  "args": [],
+                                  "name": "ebrakefull"
+                                }
+                              }
+                            },
+                            {
+                              "_type": "Test",
+                              "condition": {
+                                "_type": "Comparison",
+                                "left": {
+                                  "_type": "VarRef",
+                                  "name": "v"
+                                },
+                                "op": ">",
+                                "right": {
+                                  "_type": "Literal",
+                                  "value": 40.0
+                                }
+                              }
+                            },
+                            {
+                              "_type": "Assignment",
+                              "expr": {
+                                "_type": "VarRef",
+                                "name": "mode"
+                              },
+                              "var": {
+                                "_type": "VarRef",
+                                "name": "mode"
+                              }
+                            }
+                          ]
+                        },
+                        "right": {
+                          "_type": "Choice",
+                          "left": {
+                            "_type": "Sequence",
+                            "programs": [
+                              {
+                                "_type": "Test",
+                                "condition": {
+                                  "_type": "Comparison",
+                                  "left": {
+                                    "_type": "VarRef",
+                                    "name": "mode"
+                                  },
+                                  "op": "=",
+                                  "right": {
+                                    "_type": "FunctionCall",
+                                    "args": [],
+                                    "name": "sbrakeact"
+                                  }
+                                }
+                              },
+                              {
+                                "_type": "Test",
+                                "condition": {
+                                  "_type": "BinaryFormulaOp",
+                                  "left": {
+                                    "_type": "BinaryFormulaOp",
+                                    "left": {
+                                      "_type": "BinaryFormulaOp",
+                                      "left": {
+                                        "_type": "Comparison",
+                                        "left": {
+                                          "_type": "Literal",
+                                          "value": 43.0
+                                        },
+                                        "op": "<=",
+                                        "right": {
+                                          "_type": "VarRef",
+                                          "name": "v"
+                                        }
+                                      },
+                                      "op": "&",
+                                      "right": {
+                                        "_type": "Comparison",
+                                        "left": {
+                                          "_type": "VarRef",
+                                          "name": "v"
+                                        },
+                                        "op": "<=",
+                                        "right": {
+                                          "_type": "Literal",
+                                          "value": 45.0
+                                        }
+                                      }
+                                    },
+                                    "op": "&",
+                                    "right": {
+                                      "_type": "Comparison",
+                                      "left": {
+                                        "_type": "Literal",
+                                        "value": 0.0
+                                      },
+                                      "op": "<=",
+                                      "right": {
+                                        "_type": "VarRef",
+                                        "name": "t"
+                                      }
+                                    }
+                                  },
+                                  "op": "&",
+                                  "right": {
+                                    "_type": "Comparison",
+                                    "left": {
+                                      "_type": "VarRef",
+                                      "name": "t"
+                                    },
+                                    "op": "<=",
+                                    "right": {
+                                      "_type": "Literal",
+                                      "value": 1.3
+                                    }
+                                  }
+                                }
+                              },
+                              {
+                                "_type": "Assignment",
+                                "expr": {
+                                  "_type": "Literal",
+                                  "value": 0.0
+                                },
+                                "var": {
+                                  "_type": "VarRef",
+                                  "name": "t"
+                                }
+                              },
+                              {
+                                "_type": "Assignment",
+                                "expr": {
+                                  "_type": "FunctionCall",
+                                  "args": [],
+                                  "name": "ebrakeact"
+                                },
+                                "var": {
+                                  "_type": "VarRef",
+                                  "name": "mode"
+                                }
+                              }
+                            ]
+                          },
+                          "right": {
+                            "_type": "Choice",
+                            "left": {
+                              "_type": "Sequence",
+                              "programs": [
+                                {
+                                  "_type": "Test",
+                                  "condition": {
+                                    "_type": "Comparison",
+                                    "left": {
+                                      "_type": "VarRef",
+                                      "name": "mode"
+                                    },
+                                    "op": "=",
+                                    "right": {
+                                      "_type": "FunctionCall",
+                                      "args": [],
+                                      "name": "sbrakeact"
+                                    }
+                                  }
+                                },
+                                {
+                                  "_type": "Test",
+                                  "condition": {
+                                    "_type": "BinaryFormulaOp",
+                                    "left": {
+                                      "_type": "BinaryFormulaOp",
+                                      "left": {
+                                        "_type": "Comparison",
+                                        "left": {
+                                          "_type": "Literal",
+                                          "value": 30.0
+                                        },
+                                        "op": "<=",
+                                        "right": {
+                                          "_type": "VarRef",
+                                          "name": "v"
+                                        }
+                                      },
+                                      "op": "&",
+                                      "right": {
+                                        "_type": "Comparison",
+                                        "left": {
+                                          "_type": "VarRef",
+                                          "name": "v"
+                                        },
+                                        "op": "<=",
+                                        "right": {
+                                          "_type": "Literal",
+                                          "value": 45.0
+                                        }
+                                      }
+                                    },
+                                    "op": "&",
+                                    "right": {
+                                      "_type": "Comparison",
+                                      "left": {
+                                        "_type": "VarRef",
+                                        "name": "t"
+                                      },
+                                      "op": "=",
+                                      "right": {
+                                        "_type": "Literal",
+                                        "value": 1.3
+                                      }
+                                    }
+                                  }
+                                },
+                                {
+                                  "_type": "Assignment",
+                                  "expr": {
+                                    "_type": "FunctionCall",
+                                    "args": [],
+                                    "name": "sbrakefull"
+                                  },
+                                  "var": {
+                                    "_type": "VarRef",
+                                    "name": "mode"
+                                  }
+                                }
+                              ]
+                            },
+                            "right": {
+                              "_type": "Choice",
+                              "left": {
+                                "_type": "Sequence",
+                                "programs": [
+                                  {
+                                    "_type": "Test",
+                                    "condition": {
+                                      "_type": "Comparison",
+                                      "left": {
+                                        "_type": "VarRef",
+                                        "name": "mode"
+                                      },
+                                      "op": "=",
+                                      "right": {
+                                        "_type": "FunctionCall",
+                                        "args": [],
+                                        "name": "sbrakeact"
+                                      }
+                                    }
+                                  },
+                                  {
+                                    "_type": "Test",
+                                    "condition": {
+                                      "_type": "BinaryFormulaOp",
+                                      "left": {
+                                        "_type": "BinaryFormulaOp",
+                                        "left": {
+                                          "_type": "BinaryFormulaOp",
+                                          "left": {
+                                            "_type": "Comparison",
+                                            "left": {
+                                              "_type": "Literal",
+                                              "value": 30.0
+                                            },
+                                            "op": "<=",
+                                            "right": {
+                                              "_type": "VarRef",
+                                              "name": "v"
+                                            }
+                                          },
+                                          "op": "&",
+                                          "right": {
+                                            "_type": "Comparison",
+                                            "left": {
+                                              "_type": "VarRef",
+                                              "name": "v"
+                                            },
+                                            "op": "<=",
+                                            "right": {
+                                              "_type": "Literal",
+                                              "value": 36.0
+                                            }
+                                          }
+                                        },
+                                        "op": "&",
+                                        "right": {
+                                          "_type": "Comparison",
+                                          "left": {
+                                            "_type": "Literal",
+                                            "value": 0.0
+                                          },
+                                          "op": "<=",
+                                          "right": {
+                                            "_type": "VarRef",
+                                            "name": "t"
+                                          }
+                                        }
+                                      },
+                                      "op": "&",
+                                      "right": {
+                                        "_type": "Comparison",
+                                        "left": {
+                                          "_type": "VarRef",
+                                          "name": "t"
+                                        },
+                                        "op": "<=",
+                                        "right": {
+                                          "_type": "Literal",
+                                          "value": 1.3
+                                        }
+                                      }
+                                    }
+                                  },
+                                  {
+                                    "_type": "Assignment",
+                                    "expr": {
+                                      "_type": "Literal",
+                                      "value": 0.0
+                                    },
+                                    "var": {
+                                      "_type": "VarRef",
+                                      "name": "x"
+                                    }
+                                  },
+                                  {
+                                    "_type": "Assignment",
+                                    "expr": {
+                                      "_type": "FunctionCall",
+                                      "args": [],
+                                      "name": "normalPI"
+                                    },
+                                    "var": {
+                                      "_type": "VarRef",
+                                      "name": "mode"
+                                    }
+                                  }
+                                ]
+                              },
+                              "right": {
+                                "_type": "Choice",
+                                "left": {
+                                  "_type": "Sequence",
+                                  "programs": [
+                                    {
+                                      "_type": "Test",
+                                      "condition": {
+                                        "_type": "Comparison",
+                                        "left": {
+                                          "_type": "VarRef",
+                                          "name": "mode"
+                                        },
+                                        "op": "=",
+                                        "right": {
+                                          "_type": "FunctionCall",
+                                          "args": [],
+                                          "name": "sbrakeact"
+                                        }
+                                      }
+                                    },
+                                    {
+                                      "_type": "Test",
+                                      "condition": {
+                                        "_type": "BinaryFormulaOp",
+                                        "left": {
+                                          "_type": "Comparison",
+                                          "left": {
+                                            "_type": "VarRef",
+                                            "name": "t"
+                                          },
+                                          "op": "<",
+                                          "right": {
+                                            "_type": "Literal",
+                                            "value": 1.3
+                                          }
+                                        },
+                                        "op": "&",
+                                        "right": {
+                                          "_type": "Comparison",
+                                          "left": {
+                                            "_type": "VarRef",
+                                            "name": "v"
+                                          },
+                                          "op": ">",
+                                          "right": {
+                                            "_type": "Literal",
+                                            "value": 30.0
+                                          }
+                                        }
+                                      }
+                                    },
+                                    {
+                                      "_type": "Assignment",
+                                      "expr": {
+                                        "_type": "VarRef",
+                                        "name": "mode"
+                                      },
+                                      "var": {
+                                        "_type": "VarRef",
+                                        "name": "mode"
+                                      }
+                                    }
+                                  ]
+                                },
+                                "right": {
+                                  "_type": "Choice",
+                                  "left": {
+                                    "_type": "Sequence",
+                                    "programs": [
+                                      {
+                                        "_type": "Test",
+                                        "condition": {
+                                          "_type": "Comparison",
+                                          "left": {
+                                            "_type": "VarRef",
+                                            "name": "mode"
+                                          },
+                                          "op": "=",
+                                          "right": {
+                                            "_type": "FunctionCall",
+                                            "args": [],
+                                            "name": "sbrakefull"
+                                          }
+                                        }
+                                      },
+                                      {
+                                        "_type": "Test",
+                                        "condition": {
+                                          "_type": "BinaryFormulaOp",
+                                          "left": {
+                                            "_type": "BinaryFormulaOp",
+                                            "left": {
+                                              "_type": "Comparison",
+                                              "left": {
+                                                "_type": "Literal",
+                                                "value": 43.0
+                                              },
+                                              "op": "<=",
+                                              "right": {
+                                                "_type": "VarRef",
+                                                "name": "v"
+                                              }
+                                            },
+                                            "op": "&",
+                                            "right": {
+                                              "_type": "Comparison",
+                                              "left": {
+                                                "_type": "VarRef",
+                                                "name": "v"
+                                              },
+                                              "op": "<=",
+                                              "right": {
+                                                "_type": "Literal",
+                                                "value": 45.0
+                                              }
+                                            }
+                                          },
+                                          "op": "&",
+                                          "right": {
+                                            "_type": "Comparison",
+                                            "left": {
+                                              "_type": "VarRef",
+                                              "name": "t"
+                                            },
+                                            "op": "=",
+                                            "right": {
+                                              "_type": "Literal",
+                                              "value": 1.3
+                                            }
+                                          }
+                                        }
+                                      },
+                                      {
+                                        "_type": "Assignment",
+                                        "expr": {
+                                          "_type": "Literal",
+                                          "value": 0.0
+                                        },
+                                        "var": {
+                                          "_type": "VarRef",
+                                          "name": "t"
+                                        }
+                                      },
+                                      {
+                                        "_type": "Assignment",
+                                        "expr": {
+                                          "_type": "FunctionCall",
+                                          "args": [],
+                                          "name": "ebrakeact"
+                                        },
+                                        "var": {
+                                          "_type": "VarRef",
+                                          "name": "mode"
+                                        }
+                                      }
+                                    ]
+                                  },
+                                  "right": {
+                                    "_type": "Choice",
+                                    "left": {
+                                      "_type": "Sequence",
+                                      "programs": [
+                                        {
+                                          "_type": "Test",
+                                          "condition": {
+                                            "_type": "Comparison",
+                                            "left": {
+                                              "_type": "VarRef",
+                                              "name": "mode"
+                                            },
+                                            "op": "=",
+                                            "right": {
+                                              "_type": "FunctionCall",
+                                              "args": [],
+                                              "name": "sbrakefull"
+                                            }
+                                          }
+                                        },
+                                        {
+                                          "_type": "Test",
+                                          "condition": {
+                                            "_type": "BinaryFormulaOp",
+                                            "left": {
+                                              "_type": "BinaryFormulaOp",
+                                              "left": {
+                                                "_type": "Comparison",
+                                                "left": {
+                                                  "_type": "Literal",
+                                                  "value": 30.0
+                                                },
+                                                "op": "<=",
+                                                "right": {
+                                                  "_type": "VarRef",
+                                                  "name": "v"
+                                                }
+                                              },
+                                              "op": "&",
+                                              "right": {
+                                                "_type": "Comparison",
+                                                "left": {
+                                                  "_type": "VarRef",
+                                                  "name": "v"
+                                                },
+                                                "op": "<=",
+                                                "right": {
+                                                  "_type": "Literal",
+                                                  "value": 36.0
+                                                }
+                                              }
+                                            },
+                                            "op": "&",
+                                            "right": {
+                                              "_type": "Comparison",
+                                              "left": {
+                                                "_type": "VarRef",
+                                                "name": "t"
+                                              },
+                                              "op": "=",
+                                              "right": {
+                                                "_type": "Literal",
+                                                "value": 1.3
+                                              }
+                                            }
+                                          }
+                                        },
+                                        {
+                                          "_type": "Assignment",
+                                          "expr": {
+                                            "_type": "Literal",
+                                            "value": 0.0
+                                          },
+                                          "var": {
+                                            "_type": "VarRef",
+                                            "name": "x"
+                                          }
+                                        },
+                                        {
+                                          "_type": "Assignment",
+                                          "expr": {
+                                            "_type": "FunctionCall",
+                                            "args": [],
+                                            "name": "normalPI"
+                                          },
+                                          "var": {
+                                            "_type": "VarRef",
+                                            "name": "mode"
+                                          }
+                                        }
+                                      ]
+                                    },
+                                    "right": {
+                                      "_type": "Choice",
+                                      "left": {
+                                        "_type": "Sequence",
+                                        "programs": [
+                                          {
+                                            "_type": "Test",
+                                            "condition": {
+                                              "_type": "Comparison",
+                                              "left": {
+                                                "_type": "VarRef",
+                                                "name": "mode"
+                                              },
+                                              "op": "=",
+                                              "right": {
+                                                "_type": "FunctionCall",
+                                                "args": [],
+                                                "name": "sbrakefull"
+                                              }
+                                            }
+                                          },
+                                          {
+                                            "_type": "Test",
+                                            "condition": {
+                                              "_type": "Comparison",
+                                              "left": {
+                                                "_type": "VarRef",
+                                                "name": "v"
+                                              },
+                                              "op": ">",
+                                              "right": {
+                                                "_type": "Literal",
+                                                "value": 30.0
+                                              }
+                                            }
+                                          },
+                                          {
+                                            "_type": "Assignment",
+                                            "expr": {
+                                              "_type": "VarRef",
+                                              "name": "mode"
+                                            },
+                                            "var": {
+                                              "_type": "VarRef",
+                                              "name": "mode"
+                                            }
+                                          }
+                                        ]
+                                      },
+                                      "right": {
+                                        "_type": "Choice",
+                                        "left": {
+                                          "_type": "Sequence",
+                                          "programs": [
+                                            {
+                                              "_type": "Test",
+                                              "condition": {
+                                                "_type": "Comparison",
+                                                "left": {
+                                                  "_type": "VarRef",
+                                                  "name": "mode"
+                                                },
+                                                "op": "=",
+                                                "right": {
+                                                  "_type": "FunctionCall",
+                                                  "args": [],
+                                                  "name": "normalPI"
+                                                }
+                                              }
+                                            },
+                                            {
+                                              "_type": "Test",
+                                              "condition": {
+                                                "_type": "BinaryFormulaOp",
+                                                "left": {
+                                                  "_type": "BinaryFormulaOp",
+                                                  "left": {
+                                                    "_type": "BinaryFormulaOp",
+                                                    "left": {
+                                                      "_type": "Comparison",
+                                                      "left": {
+                                                        "_type": "Literal",
+                                                        "value": 38.0
+                                                      },
+                                                      "op": "<=",
+                                                      "right": {
+                                                        "_type": "VarRef",
+                                                        "name": "v"
+                                                      }
+                                                    },
+                                                    "op": "&",
+                                                    "right": {
+                                                      "_type": "Comparison",
+                                                      "left": {
+                                                        "_type": "VarRef",
+                                                        "name": "v"
+                                                      },
+                                                      "op": "<=",
+                                                      "right": {
+                                                        "_type": "Literal",
+                                                        "value": 40.0
+                                                      }
+                                                    }
+                                                  },
+                                                  "op": "&",
+                                                  "right": {
+                                                    "_type": "Comparison",
+                                                    "left": {
+                                                      "_type": "UnaryTermOp",
+                                                      "op": "-",
+                                                      "operand": {
+                                                        "_type": "Literal",
+                                                        "value": 500.0
+                                                      }
+                                                    },
+                                                    "op": "<=",
+                                                    "right": {
+                                                      "_type": "VarRef",
+                                                      "name": "x"
+                                                    }
+                                                  }
+                                                },
+                                                "op": "&",
+                                                "right": {
+                                                  "_type": "Comparison",
+                                                  "left": {
+                                                    "_type": "VarRef",
+                                                    "name": "x"
+                                                  },
+                                                  "op": "<=",
+                                                  "right": {
+                                                    "_type": "Literal",
+                                                    "value": 500.0
+                                                  }
+                                                }
+                                              }
+                                            },
+                                            {
+                                              "_type": "Assignment",
+                                              "expr": {
+                                                "_type": "Literal",
+                                                "value": 0.0
+                                              },
+                                              "var": {
+                                                "_type": "VarRef",
+                                                "name": "t"
+                                              }
+                                            },
+                                            {
+                                              "_type": "Assignment",
+                                              "expr": {
+                                                "_type": "FunctionCall",
+                                                "args": [],
+                                                "name": "sbrakeact"
+                                              },
+                                              "var": {
+                                                "_type": "VarRef",
+                                                "name": "mode"
+                                              }
+                                            }
+                                          ]
+                                        },
+                                        "right": {
+                                          "_type": "Choice",
+                                          "left": {
+                                            "_type": "Sequence",
+                                            "programs": [
+                                              {
+                                                "_type": "Test",
+                                                "condition": {
+                                                  "_type": "Comparison",
+                                                  "left": {
+                                                    "_type": "VarRef",
+                                                    "name": "mode"
+                                                  },
+                                                  "op": "=",
+                                                  "right": {
+                                                    "_type": "FunctionCall",
+                                                    "args": [],
+                                                    "name": "normalPI"
+                                                  }
+                                                }
+                                              },
+                                              {
+                                                "_type": "Test",
+                                                "condition": {
+                                                  "_type": "BinaryFormulaOp",
+                                                  "left": {
+                                                    "_type": "BinaryFormulaOp",
+                                                    "left": {
+                                                      "_type": "BinaryFormulaOp",
+                                                      "left": {
+                                                        "_type": "Comparison",
+                                                        "left": {
+                                                          "_type": "Literal",
+                                                          "value": 10.0
+                                                        },
+                                                        "op": "<=",
+                                                        "right": {
+                                                          "_type": "VarRef",
+                                                          "name": "v"
+                                                        }
+                                                      },
+                                                      "op": "&",
+                                                      "right": {
+                                                        "_type": "Comparison",
+                                                        "left": {
+                                                          "_type": "VarRef",
+                                                          "name": "v"
+                                                        },
+                                                        "op": "<=",
+                                                        "right": {
+                                                          "_type": "Literal",
+                                                          "value": 11.0
+                                                        }
+                                                      }
+                                                    },
+                                                    "op": "&",
+                                                    "right": {
+                                                      "_type": "Comparison",
+                                                      "left": {
+                                                        "_type": "UnaryTermOp",
+                                                        "op": "-",
+                                                        "operand": {
+                                                          "_type": "Literal",
+                                                          "value": 500.0
+                                                        }
+                                                      },
+                                                      "op": "<=",
+                                                      "right": {
+                                                        "_type": "VarRef",
+                                                        "name": "x"
+                                                      }
+                                                    }
+                                                  },
+                                                  "op": "&",
+                                                  "right": {
+                                                    "_type": "Comparison",
+                                                    "left": {
+                                                      "_type": "VarRef",
+                                                      "name": "x"
+                                                    },
+                                                    "op": "<=",
+                                                    "right": {
+                                                      "_type": "Literal",
+                                                      "value": 500.0
+                                                    }
+                                                  }
+                                                }
+                                              },
+                                              {
+                                                "_type": "Assignment",
+                                                "expr": {
+                                                  "_type": "FunctionCall",
+                                                  "args": [],
+                                                  "name": "accelerate"
+                                                },
+                                                "var": {
+                                                  "_type": "VarRef",
+                                                  "name": "mode"
+                                                }
+                                              }
+                                            ]
+                                          },
+                                          "right": {
+                                            "_type": "Choice",
+                                            "left": {
+                                              "_type": "Sequence",
+                                              "programs": [
+                                                {
+                                                  "_type": "Test",
+                                                  "condition": {
+                                                    "_type": "Comparison",
+                                                    "left": {
+                                                      "_type": "VarRef",
+                                                      "name": "mode"
+                                                    },
+                                                    "op": "=",
+                                                    "right": {
+                                                      "_type": "FunctionCall",
+                                                      "args": [],
+                                                      "name": "normalPI"
+                                                    }
+                                                  }
+                                                },
+                                                {
+                                                  "_type": "Test",
+                                                  "condition": {
+                                                    "_type": "BinaryFormulaOp",
+                                                    "left": {
+                                                      "_type": "Comparison",
+                                                      "left": {
+                                                        "_type": "VarRef",
+                                                        "name": "v"
+                                                      },
+                                                      "op": ">",
+                                                      "right": {
+                                                        "_type": "Literal",
+                                                        "value": 10.0
+                                                      }
+                                                    },
+                                                    "op": "&",
+                                                    "right": {
+                                                      "_type": "Comparison",
+                                                      "left": {
+                                                        "_type": "VarRef",
+                                                        "name": "v"
+                                                      },
+                                                      "op": "<",
+                                                      "right": {
+                                                        "_type": "Literal",
+                                                        "value": 40.0
+                                                      }
+                                                    }
+                                                  }
+                                                },
+                                                {
+                                                  "_type": "Assignment",
+                                                  "expr": {
+                                                    "_type": "VarRef",
+                                                    "name": "mode"
+                                                  },
+                                                  "var": {
+                                                    "_type": "VarRef",
+                                                    "name": "mode"
+                                                  }
+                                                }
+                                              ]
+                                            },
+                                            "right": {
+                                              "_type": "Choice",
+                                              "left": {
+                                                "_type": "Sequence",
+                                                "programs": [
+                                                  {
+                                                    "_type": "Test",
+                                                    "condition": {
+                                                      "_type": "Comparison",
+                                                      "left": {
+                                                        "_type": "VarRef",
+                                                        "name": "mode"
+                                                      },
+                                                      "op": "=",
+                                                      "right": {
+                                                        "_type": "FunctionCall",
+                                                        "args": [],
+                                                        "name": "accelerate"
+                                                      }
+                                                    }
+                                                  },
+                                                  {
+                                                    "_type": "Test",
+                                                    "condition": {
+                                                      "_type": "BinaryFormulaOp",
+                                                      "left": {
+                                                        "_type": "BinaryFormulaOp",
+                                                        "left": {
+                                                          "_type": "BinaryFormulaOp",
+                                                          "left": {
+                                                            "_type": "Comparison",
+                                                            "left": {
+                                                              "_type": "Literal",
+                                                              "value": 19.0
+                                                            },
+                                                            "op": "<=",
+                                                            "right": {
+                                                              "_type": "VarRef",
+                                                              "name": "v"
+                                                            }
+                                                          },
+                                                          "op": "&",
+                                                          "right": {
+                                                            "_type": "Comparison",
+                                                            "left": {
+                                                              "_type": "VarRef",
+                                                              "name": "v"
+                                                            },
+                                                            "op": "<=",
+                                                            "right": {
+                                                              "_type": "Literal",
+                                                              "value": 20.0
+                                                            }
+                                                          }
+                                                        },
+                                                        "op": "&",
+                                                        "right": {
+                                                          "_type": "Comparison",
+                                                          "left": {
+                                                            "_type": "UnaryTermOp",
+                                                            "op": "-",
+                                                            "operand": {
+                                                              "_type": "Literal",
+                                                              "value": 500.0
+                                                            }
+                                                          },
+                                                          "op": "<=",
+                                                          "right": {
+                                                            "_type": "VarRef",
+                                                            "name": "x"
+                                                          }
+                                                        }
+                                                      },
+                                                      "op": "&",
+                                                      "right": {
+                                                        "_type": "Comparison",
+                                                        "left": {
+                                                          "_type": "VarRef",
+                                                          "name": "x"
+                                                        },
+                                                        "op": "<=",
+                                                        "right": {
+                                                          "_type": "Literal",
+                                                          "value": 500.0
+                                                        }
+                                                      }
+                                                    }
+                                                  },
+                                                  {
+                                                    "_type": "Assignment",
+                                                    "expr": {
+                                                      "_type": "Literal",
+                                                      "value": 0.0
+                                                    },
+                                                    "var": {
+                                                      "_type": "VarRef",
+                                                      "name": "x"
+                                                    }
+                                                  },
+                                                  {
+                                                    "_type": "Assignment",
+                                                    "expr": {
+                                                      "_type": "FunctionCall",
+                                                      "args": [],
+                                                      "name": "normalPI"
+                                                    },
+                                                    "var": {
+                                                      "_type": "VarRef",
+                                                      "name": "mode"
+                                                    }
+                                                  }
+                                                ]
+                                              },
+                                              "right": {
+                                                "_type": "Sequence",
+                                                "programs": [
+                                                  {
+                                                    "_type": "Test",
+                                                    "condition": {
+                                                      "_type": "Comparison",
+                                                      "left": {
+                                                        "_type": "VarRef",
+                                                        "name": "mode"
+                                                      },
+                                                      "op": "=",
+                                                      "right": {
+                                                        "_type": "FunctionCall",
+                                                        "args": [],
+                                                        "name": "accelerate"
+                                                      }
+                                                    }
+                                                  },
+                                                  {
+                                                    "_type": "Test",
+                                                    "condition": {
+                                                      "_type": "Comparison",
+                                                      "left": {
+                                                        "_type": "VarRef",
+                                                        "name": "v"
+                                                      },
+                                                      "op": "<",
+                                                      "right": {
+                                                        "_type": "Literal",
+                                                        "value": 20.0
+                                                      }
+                                                    }
+                                                  },
+                                                  {
+                                                    "_type": "Assignment",
+                                                    "expr": {
+                                                      "_type": "VarRef",
+                                                      "name": "mode"
+                                                    },
+                                                    "var": {
+                                                      "_type": "VarRef",
+                                                      "name": "mode"
+                                                    }
+                                                  }
+                                                ]
+                                              }
+                                            }
+                                          }
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "name": "controlFunc"
+          },
+          {
+            "_type": "HPDef",
+            "annotations": {},
+            "body": {
+              "_type": "HPBlock",
+              "program": {
+                "_type": "Choice",
+                "left": {
+                  "_type": "Sequence",
+                  "programs": [
+                    {
+                      "_type": "Test",
+                      "condition": {
+                        "_type": "Comparison",
+                        "left": {
+                          "_type": "VarRef",
+                          "name": "mode"
+                        },
+                        "op": "=",
+                        "right": {
+                          "_type": "FunctionCall",
+                          "args": [],
+                          "name": "ebrakeact"
+                        }
+                      }
+                    },
+                    {
+                      "_type": "HPBlock",
+                      "program": {
+                        "_type": "ODE",
+                        "domain_constraint": {
+                          "_type": "BinaryFormulaOp",
+                          "left": {
+                            "_type": "BinaryFormulaOp",
+                            "left": {
+                              "_type": "BinaryFormulaOp",
+                              "left": {
+                                "_type": "Comparison",
+                                "left": {
+                                  "_type": "Literal",
+                                  "value": 40.0
+                                },
+                                "op": "<=",
+                                "right": {
+                                  "_type": "VarRef",
+                                  "name": "v"
+                                }
+                              },
+                              "op": "&",
+                              "right": {
+                                "_type": "Comparison",
+                                "left": {
+                                  "_type": "VarRef",
+                                  "name": "v"
+                                },
+                                "op": "<=",
+                                "right": {
+                                  "_type": "Literal",
+                                  "value": 65.0
+                                }
+                              }
+                            },
+                            "op": "&",
+                            "right": {
+                              "_type": "Comparison",
+                              "left": {
+                                "_type": "Literal",
+                                "value": 0.0
+                              },
+                              "op": "<=",
+                              "right": {
+                                "_type": "VarRef",
+                                "name": "t"
+                              }
+                            }
+                          },
+                          "op": "&",
+                          "right": {
+                            "_type": "Comparison",
+                            "left": {
+                              "_type": "VarRef",
+                              "name": "t"
+                            },
+                            "op": "<=",
+                            "right": {
+                              "_type": "Literal",
+                              "value": 2.5
+                            }
+                          }
+                        },
+                        "equations": [
+                          {
+                            "_type": "ODEEquation",
+                            "expr": {
+                              "_type": "BinaryTermOp",
+                              "left": {
+                                "_type": "UnaryTermOp",
+                                "op": "-",
+                                "operand": {
+                                  "_type": "VarRef",
+                                  "name": "t"
+                                }
+                              },
+                              "op": "-",
+                              "right": {
+                                "_type": "Literal",
+                                "value": 2.5
+                              }
+                            },
+                            "var": {
+                              "_type": "VarRef",
+                              "name": "v"
+                            }
+                          },
+                          {
+                            "_type": "ODEEquation",
+                            "expr": {
+                              "_type": "Literal",
+                              "value": 0.0
+                            },
+                            "var": {
+                              "_type": "VarRef",
+                              "name": "x"
+                            }
+                          },
+                          {
+                            "_type": "ODEEquation",
+                            "expr": {
+                              "_type": "Literal",
+                              "value": 1.0
+                            },
+                            "var": {
+                              "_type": "VarRef",
+                              "name": "t"
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                },
+                "right": {
+                  "_type": "Choice",
+                  "left": {
+                    "_type": "Sequence",
+                    "programs": [
+                      {
+                        "_type": "Test",
+                        "condition": {
+                          "_type": "Comparison",
+                          "left": {
+                            "_type": "VarRef",
+                            "name": "mode"
+                          },
+                          "op": "=",
+                          "right": {
+                            "_type": "FunctionCall",
+                            "args": [],
+                            "name": "ebrakefull"
+                          }
+                        }
+                      },
+                      {
+                        "_type": "HPBlock",
+                        "program": {
+                          "_type": "ODE",
+                          "domain_constraint": {
+                            "_type": "BinaryFormulaOp",
+                            "left": {
+                              "_type": "BinaryFormulaOp",
+                              "left": {
+                                "_type": "Comparison",
+                                "left": {
+                                  "_type": "Literal",
+                                  "value": 40.0
+                                },
+                                "op": "<=",
+                                "right": {
+                                  "_type": "VarRef",
+                                  "name": "v"
+                                }
+                              },
+                              "op": "&",
+                              "right": {
+                                "_type": "Comparison",
+                                "left": {
+                                  "_type": "VarRef",
+                                  "name": "v"
+                                },
+                                "op": "<=",
+                                "right": {
+                                  "_type": "Literal",
+                                  "value": 65.0
+                                }
+                              }
+                            },
+                            "op": "&",
+                            "right": {
+                              "_type": "Comparison",
+                              "left": {
+                                "_type": "VarRef",
+                                "name": "t"
+                              },
+                              "op": "=",
+                              "right": {
+                                "_type": "Literal",
+                                "value": 2.5
+                              }
+                            }
+                          },
+                          "equations": [
+                            {
+                              "_type": "ODEEquation",
+                              "expr": {
+                                "_type": "UnaryTermOp",
+                                "op": "-",
+                                "operand": {
+                                  "_type": "Literal",
+                                  "value": 5.0
+                                }
+                              },
+                              "var": {
+                                "_type": "VarRef",
+                                "name": "v"
+                              }
+                            },
+                            {
+                              "_type": "ODEEquation",
+                              "expr": {
+                                "_type": "Literal",
+                                "value": 0.0
+                              },
+                              "var": {
+                                "_type": "VarRef",
+                                "name": "x"
+                              }
+                            },
+                            {
+                              "_type": "ODEEquation",
+                              "expr": {
+                                "_type": "Literal",
+                                "value": 0.0
+                              },
+                              "var": {
+                                "_type": "VarRef",
+                                "name": "t"
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  },
+                  "right": {
+                    "_type": "Choice",
+                    "left": {
+                      "_type": "Sequence",
+                      "programs": [
+                        {
+                          "_type": "Test",
+                          "condition": {
+                            "_type": "Comparison",
+                            "left": {
+                              "_type": "VarRef",
+                              "name": "mode"
+                            },
+                            "op": "=",
+                            "right": {
+                              "_type": "FunctionCall",
+                              "args": [],
+                              "name": "sbrakeact"
+                            }
+                          }
+                        },
+                        {
+                          "_type": "HPBlock",
+                          "program": {
+                            "_type": "ODE",
+                            "domain_constraint": {
+                              "_type": "BinaryFormulaOp",
+                              "left": {
+                                "_type": "BinaryFormulaOp",
+                                "left": {
+                                  "_type": "BinaryFormulaOp",
+                                  "left": {
+                                    "_type": "Comparison",
+                                    "left": {
+                                      "_type": "Literal",
+                                      "value": 30.0
+                                    },
+                                    "op": "<=",
+                                    "right": {
+                                      "_type": "VarRef",
+                                      "name": "v"
+                                    }
+                                  },
+                                  "op": "&",
+                                  "right": {
+                                    "_type": "Comparison",
+                                    "left": {
+                                      "_type": "VarRef",
+                                      "name": "v"
+                                    },
+                                    "op": "<=",
+                                    "right": {
+                                      "_type": "Literal",
+                                      "value": 45.0
+                                    }
+                                  }
+                                },
+                                "op": "&",
+                                "right": {
+                                  "_type": "Comparison",
+                                  "left": {
+                                    "_type": "Literal",
+                                    "value": 0.0
+                                  },
+                                  "op": "<=",
+                                  "right": {
+                                    "_type": "VarRef",
+                                    "name": "t"
+                                  }
+                                }
+                              },
+                              "op": "&",
+                              "right": {
+                                "_type": "Comparison",
+                                "left": {
+                                  "_type": "VarRef",
+                                  "name": "t"
+                                },
+                                "op": "<=",
+                                "right": {
+                                  "_type": "Literal",
+                                  "value": 1.3
+                                }
+                              }
+                            },
+                            "equations": [
+                              {
+                                "_type": "ODEEquation",
+                                "expr": {
+                                  "_type": "BinaryTermOp",
+                                  "left": {
+                                    "_type": "UnaryTermOp",
+                                    "op": "-",
+                                    "operand": {
+                                      "_type": "VarRef",
+                                      "name": "t"
+                                    }
+                                  },
+                                  "op": "-",
+                                  "right": {
+                                    "_type": "Literal",
+                                    "value": 1.2
+                                  }
+                                },
+                                "var": {
+                                  "_type": "VarRef",
+                                  "name": "v"
+                                }
+                              },
+                              {
+                                "_type": "ODEEquation",
+                                "expr": {
+                                  "_type": "Literal",
+                                  "value": 0.0
+                                },
+                                "var": {
+                                  "_type": "VarRef",
+                                  "name": "x"
+                                }
+                              },
+                              {
+                                "_type": "ODEEquation",
+                                "expr": {
+                                  "_type": "Literal",
+                                  "value": 0.5
+                                },
+                                "var": {
+                                  "_type": "VarRef",
+                                  "name": "t"
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      ]
+                    },
+                    "right": {
+                      "_type": "Choice",
+                      "left": {
+                        "_type": "Sequence",
+                        "programs": [
+                          {
+                            "_type": "Test",
+                            "condition": {
+                              "_type": "Comparison",
+                              "left": {
+                                "_type": "VarRef",
+                                "name": "mode"
+                              },
+                              "op": "=",
+                              "right": {
+                                "_type": "FunctionCall",
+                                "args": [],
+                                "name": "sbrakefull"
+                              }
+                            }
+                          },
+                          {
+                            "_type": "HPBlock",
+                            "program": {
+                              "_type": "ODE",
+                              "domain_constraint": {
+                                "_type": "BinaryFormulaOp",
+                                "left": {
+                                  "_type": "BinaryFormulaOp",
+                                  "left": {
+                                    "_type": "Comparison",
+                                    "left": {
+                                      "_type": "Literal",
+                                      "value": 30.0
+                                    },
+                                    "op": "<=",
+                                    "right": {
+                                      "_type": "VarRef",
+                                      "name": "v"
+                                    }
+                                  },
+                                  "op": "&",
+                                  "right": {
+                                    "_type": "Comparison",
+                                    "left": {
+                                      "_type": "VarRef",
+                                      "name": "v"
+                                    },
+                                    "op": "<=",
+                                    "right": {
+                                      "_type": "Literal",
+                                      "value": 45.0
+                                    }
+                                  }
+                                },
+                                "op": "&",
+                                "right": {
+                                  "_type": "Comparison",
+                                  "left": {
+                                    "_type": "VarRef",
+                                    "name": "t"
+                                  },
+                                  "op": "=",
+                                  "right": {
+                                    "_type": "Literal",
+                                    "value": 1.3
+                                  }
+                                }
+                              },
+                              "equations": [
+                                {
+                                  "_type": "ODEEquation",
+                                  "expr": {
+                                    "_type": "UnaryTermOp",
+                                    "op": "-",
+                                    "operand": {
+                                      "_type": "Literal",
+                                      "value": 2.5
+                                    }
+                                  },
+                                  "var": {
+                                    "_type": "VarRef",
+                                    "name": "v"
+                                  }
+                                },
+                                {
+                                  "_type": "ODEEquation",
+                                  "expr": {
+                                    "_type": "Literal",
+                                    "value": 0.0
+                                  },
+                                  "var": {
+                                    "_type": "VarRef",
+                                    "name": "x"
+                                  }
+                                },
+                                {
+                                  "_type": "ODEEquation",
+                                  "expr": {
+                                    "_type": "Literal",
+                                    "value": 0.0
+                                  },
+                                  "var": {
+                                    "_type": "VarRef",
+                                    "name": "t"
+                                  }
+                                }
+                              ]
+                            }
+                          }
+                        ]
+                      },
+                      "right": {
+                        "_type": "Choice",
+                        "left": {
+                          "_type": "Sequence",
+                          "programs": [
+                            {
+                              "_type": "Test",
+                              "condition": {
+                                "_type": "Comparison",
+                                "left": {
+                                  "_type": "VarRef",
+                                  "name": "mode"
+                                },
+                                "op": "=",
+                                "right": {
+                                  "_type": "FunctionCall",
+                                  "args": [],
+                                  "name": "normalPI"
+                                }
+                              }
+                            },
+                            {
+                              "_type": "HPBlock",
+                              "program": {
+                                "_type": "ODE",
+                                "domain_constraint": {
+                                  "_type": "BinaryFormulaOp",
+                                  "left": {
+                                    "_type": "BinaryFormulaOp",
+                                    "left": {
+                                      "_type": "BinaryFormulaOp",
+                                      "left": {
+                                        "_type": "Comparison",
+                                        "left": {
+                                          "_type": "Literal",
+                                          "value": 10.0
+                                        },
+                                        "op": "<=",
+                                        "right": {
+                                          "_type": "VarRef",
+                                          "name": "v"
+                                        }
+                                      },
+                                      "op": "&",
+                                      "right": {
+                                        "_type": "Comparison",
+                                        "left": {
+                                          "_type": "VarRef",
+                                          "name": "v"
+                                        },
+                                        "op": "<=",
+                                        "right": {
+                                          "_type": "Literal",
+                                          "value": 40.0
+                                        }
+                                      }
+                                    },
+                                    "op": "&",
+                                    "right": {
+                                      "_type": "Comparison",
+                                      "left": {
+                                        "_type": "UnaryTermOp",
+                                        "op": "-",
+                                        "operand": {
+                                          "_type": "Literal",
+                                          "value": 500.0
+                                        }
+                                      },
+                                      "op": "<=",
+                                      "right": {
+                                        "_type": "VarRef",
+                                        "name": "x"
+                                      }
+                                    }
+                                  },
+                                  "op": "&",
+                                  "right": {
+                                    "_type": "Comparison",
+                                    "left": {
+                                      "_type": "VarRef",
+                                      "name": "x"
+                                    },
+                                    "op": "<=",
+                                    "right": {
+                                      "_type": "Literal",
+                                      "value": 500.0
+                                    }
+                                  }
+                                },
+                                "equations": [
+                                  {
+                                    "_type": "ODEEquation",
+                                    "expr": {
+                                      "_type": "BinaryTermOp",
+                                      "left": {
+                                        "_type": "BinaryTermOp",
+                                        "left": {
+                                          "_type": "UnaryTermOp",
+                                          "op": "-",
+                                          "operand": {
+                                            "_type": "Literal",
+                                            "value": 0.001
+                                          }
+                                        },
+                                        "op": "*",
+                                        "right": {
+                                          "_type": "VarRef",
+                                          "name": "x"
+                                        }
+                                      },
+                                      "op": "-",
+                                      "right": {
+                                        "_type": "BinaryTermOp",
+                                        "left": {
+                                          "_type": "Literal",
+                                          "value": 0.052
+                                        },
+                                        "op": "*",
+                                        "right": {
+                                          "_type": "BinaryTermOp",
+                                          "left": {
+                                            "_type": "VarRef",
+                                            "name": "v"
+                                          },
+                                          "op": "-",
+                                          "right": {
+                                            "_type": "Literal",
+                                            "value": 25.0
+                                          }
+                                        }
+                                      }
+                                    },
+                                    "var": {
+                                      "_type": "VarRef",
+                                      "name": "v"
+                                    }
+                                  },
+                                  {
+                                    "_type": "ODEEquation",
+                                    "expr": {
+                                      "_type": "BinaryTermOp",
+                                      "left": {
+                                        "_type": "VarRef",
+                                        "name": "v"
+                                      },
+                                      "op": "-",
+                                      "right": {
+                                        "_type": "Literal",
+                                        "value": 25.0
+                                      }
+                                    },
+                                    "var": {
+                                      "_type": "VarRef",
+                                      "name": "x"
+                                    }
+                                  },
+                                  {
+                                    "_type": "ODEEquation",
+                                    "expr": {
+                                      "_type": "Literal",
+                                      "value": 0.0
+                                    },
+                                    "var": {
+                                      "_type": "VarRef",
+                                      "name": "t"
+                                    }
+                                  }
+                                ]
+                              }
+                            }
+                          ]
+                        },
+                        "right": {
+                          "_type": "Sequence",
+                          "programs": [
+                            {
+                              "_type": "Test",
+                              "condition": {
+                                "_type": "Comparison",
+                                "left": {
+                                  "_type": "VarRef",
+                                  "name": "mode"
+                                },
+                                "op": "=",
+                                "right": {
+                                  "_type": "FunctionCall",
+                                  "args": [],
+                                  "name": "accelerate"
+                                }
+                              }
+                            },
+                            {
+                              "_type": "HPBlock",
+                              "program": {
+                                "_type": "ODE",
+                                "domain_constraint": {
+                                  "_type": "BinaryFormulaOp",
+                                  "left": {
+                                    "_type": "Comparison",
+                                    "left": {
+                                      "_type": "Literal",
+                                      "value": 5.0
+                                    },
+                                    "op": "<=",
+                                    "right": {
+                                      "_type": "VarRef",
+                                      "name": "v"
+                                    }
+                                  },
+                                  "op": "&",
+                                  "right": {
+                                    "_type": "Comparison",
+                                    "left": {
+                                      "_type": "VarRef",
+                                      "name": "v"
+                                    },
+                                    "op": "<=",
+                                    "right": {
+                                      "_type": "Literal",
+                                      "value": 20.0
+                                    }
+                                  }
+                                },
+                                "equations": [
+                                  {
+                                    "_type": "ODEEquation",
+                                    "expr": {
+                                      "_type": "Literal",
+                                      "value": 1.5
+                                    },
+                                    "var": {
+                                      "_type": "VarRef",
+                                      "name": "v"
+                                    }
+                                  },
+                                  {
+                                    "_type": "ODEEquation",
+                                    "expr": {
+                                      "_type": "Literal",
+                                      "value": 0.0
+                                    },
+                                    "var": {
+                                      "_type": "VarRef",
+                                      "name": "x"
+                                    }
+                                  },
+                                  {
+                                    "_type": "ODEEquation",
+                                    "expr": {
+                                      "_type": "Literal",
+                                      "value": 0.0
+                                    },
+                                    "var": {
+                                      "_type": "VarRef",
+                                      "name": "t"
+                                    }
+                                  }
+                                ]
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "name": "continuousDynamics"
+          },
+          {
+            "_type": "HPDef",
+            "annotations": {},
+            "body": {
+              "_type": "HPBlock",
+              "program": {
+                "_type": "Sequence",
+                "programs": [
+                  {
+                    "_type": "VarRef",
+                    "name": "controlFunc"
+                  },
+                  {
+                    "_type": "VarRef",
+                    "name": "continuousDynamics"
+                  }
+                ]
+              }
+            },
+            "name": "transitionAndFlow"
+          },
+          {
+            "_type": "HPDef",
+            "annotations": {},
+            "body": {
+              "_type": "Iteration",
+              "invariant": null,
+              "program": {
+                "_type": "HPBlock",
+                "program": {
+                  "_type": "VarRef",
+                  "name": "transitionAndFlow"
+                }
+              }
+            },
+            "name": "cruiseLoop"
+          },
+          {
+            "_type": "HPDef",
+            "annotations": {},
+            "body": {
+              "_type": "HPBlock",
+              "program": {
+                "_type": "Sequence",
+                "programs": [
+                  {
+                    "_type": "VarRef",
+                    "name": "initialize"
+                  },
+                  {
+                    "_type": "VarRef",
+                    "name": "cruiseLoop"
+                  }
+                ]
+              }
+            },
+            "name": "cruiseControl"
+          }
+        ]
+      },
+      "kind": "Theorem",
+      "name": "Automatic cruise controller: stability",
+      "problem": {
+        "_type": "ProblemBlock",
+        "formula": {
+          "_type": "Quantifier",
+          "body": {
+            "_type": "BinaryFormulaOp",
+            "left": {
+              "_type": "Comparison",
+              "left": {
+                "_type": "VarRef",
+                "name": "eps"
+              },
+              "op": ">",
+              "right": {
+                "_type": "Literal",
+                "value": 0.0
+              }
+            },
+            "op": "->",
+            "right": {
+              "_type": "Quantifier",
+              "body": {
+                "_type": "BinaryFormulaOp",
+                "left": {
+                  "_type": "Comparison",
+                  "left": {
+                    "_type": "VarRef",
+                    "name": "del"
+                  },
+                  "op": ">",
+                  "right": {
+                    "_type": "Literal",
+                    "value": 0.0
+                  }
+                },
+                "op": "&",
+                "right": {
+                  "_type": "Quantifier",
+                  "body": {
+                    "_type": "BinaryFormulaOp",
+                    "left": {
+                      "_type": "Comparison",
+                      "left": {
+                        "_type": "BinaryTermOp",
+                        "left": {
+                          "_type": "BinaryTermOp",
+                          "left": {
+                            "_type": "VarRef",
+                            "name": "v"
+                          },
+                          "op": "-",
+                          "right": {
+                            "_type": "Literal",
+                            "value": 25.0
+                          }
+                        },
+                        "op": "^",
+                        "right": {
+                          "_type": "Literal",
+                          "value": 2.0
+                        }
+                      },
+                      "op": "<",
+                      "right": {
+                        "_type": "BinaryTermOp",
+                        "left": {
+                          "_type": "VarRef",
+                          "name": "del"
+                        },
+                        "op": "^",
+                        "right": {
+                          "_type": "Literal",
+                          "value": 2.0
+                        }
+                      }
+                    },
+                    "op": "->",
+                    "right": {
+                      "_type": "ModalFormula",
+                      "formula": {
+                        "_type": "Comparison",
+                        "left": {
+                          "_type": "BinaryTermOp",
+                          "left": {
+                            "_type": "BinaryTermOp",
+                            "left": {
+                              "_type": "VarRef",
+                              "name": "v"
+                            },
+                            "op": "-",
+                            "right": {
+                              "_type": "Literal",
+                              "value": 25.0
+                            }
+                          },
+                          "op": "^",
+                          "right": {
+                            "_type": "Literal",
+                            "value": 2.0
+                          }
+                        },
+                        "op": "<",
+                        "right": {
+                          "_type": "BinaryTermOp",
+                          "left": {
+                            "_type": "VarRef",
+                            "name": "eps"
+                          },
+                          "op": "^",
+                          "right": {
+                            "_type": "Literal",
+                            "value": 2.0
+                          }
+                        }
+                      },
+                      "modality": "box",
+                      "program": {
+                        "_type": "VarRef",
+                        "name": "cruiseControl"
+                      }
+                    }
+                  },
+                  "quantifier_type": "forall",
+                  "variables": [
+                    {
+                      "_type": "VarRef",
+                      "name": "v"
+                    }
+                  ]
+                }
+              },
+              "quantifier_type": "exists",
+              "variables": [
+                {
+                  "_type": "VarRef",
+                  "name": "del"
+                }
+              ]
+            }
+          },
+          "quantifier_type": "forall",
+          "variables": [
+            {
+              "_type": "VarRef",
+              "name": "eps"
+            }
+          ]
+        }
+      },
+      "program_variables": {
+        "_type": "ProgramVariablesBlock",
+        "vars": [
+          {
+            "_type": "ProgramVariableDecl",
+            "annotations": {
+              "var": {
+                "bound": [
+                  -500.0,
+                  500.0
+                ],
+                "def": "position error",
+                "plot": "line"
+              }
+            },
+            "name": "x",
+            "type": "Real"
+          },
+          {
+            "_type": "ProgramVariableDecl",
+            "annotations": {
+              "var": {
+                "bound": [
+                  0.0,
+                  2.5
+                ],
+                "def": "elapsed time in the active braking phase",
+                "plot": "line"
+              }
+            },
+            "name": "t",
+            "type": "Real"
+          },
+          {
+            "_type": "ProgramVariableDecl",
+            "annotations": {
+              "var": {
+                "bound": [
+                  5.0,
+                  65.0
+                ],
+                "def": "cruise-control velocity",
+                "plot": "line"
+              }
+            },
+            "name": "v",
+            "type": "Real"
+          },
+          {
+            "_type": "ProgramVariableDecl",
+            "annotations": {
+              "var": {
+                "bound": [
+                  0.0,
+                  5.0
+                ],
+                "def": "active controller mode",
+                "plot": "hist"
+              }
+            },
+            "name": "mode",
+            "type": "Real"
+          }
+        ]
+      },
+      "tactics": []
+    }
+  ]
+}

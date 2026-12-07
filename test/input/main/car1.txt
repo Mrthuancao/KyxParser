@@ -1,0 +1,144 @@
+Theorem "IJRR17/Theorem 13: Passive safety with trajectory distance measurement"
+
+Definitions
+  // @const: bound=[0.1:0.5], def="time limit for control decisions"
+  Real ep;      /* time limit for control decisions */
+  // @const: bound=[0.5:5.0], def="minimum braking capability of the robot"
+  Real b;       /* minimum braking capability of the robot */
+  // @const: bound=[1.0:10.0], def="maximum acceleration"
+  Real A;       /* maximum acceleration -b <= a <= A */
+  // @const: bound=[0.1:1.0], def="maximum steering (rotational velocity)"
+  Real W;       /* maximum steering */
+  // @const: bound=[0.1:5.0], def="maximum obstacle velocity"
+  Real V;       /* maximum obstacle velocity */
+
+  Real stopDist(Real v) = v^2 / (2*b) + V*v/b;
+  Real accelComp(Real v, Real a) = ((a/b + 1) * (A/2 * ep^2 + ep*(v+V))); 
+  Real admissibleSeparationG(Real v, Real a) = stopDist(v) + accelComp(v,a);
+  Real admissibleSeparationL(Real v, Real a) = -v^2/(2*a)-V*v/a;
+  Real trajectoryDist(Real r, Real xo, Real xc, Real yo, Real yc) = abs(abs(r) - ((xo-xc)^2 + (yo-yc)^2)^(1/2));
+
+  // @progress: reward=10, shape=-((dx**2 + dy**2) - 1)**2 - ((r**2 - ((x-xc)**2 + (y-yc)**2)))**2, on_success=continue:status=none, on_failure=continue:status=none
+  Bool isWellformedDir(Real x, Real y, Real v, Real w, Real r, Real dx, Real dy, Real xc, Real yc) <->
+    r!=0 & r^2 = (x-xc)^2 + (y-yc)^2 & dx^2 + dy^2 = 1 & dx = -(y-yc)/r & dy = (x-xc)/r & w*r=v;
+
+  Bool bounds() <-> (                                                                  /* Bounds for global constants */
+      A >= 0                                                                                        /* Working engine */
+    & b > 0                                                                                         /* Working brakes */
+    & ep > 0                                                                              /* Controller reaction time */
+    & V >= 0
+  );
+  /* Stopped somewhere safe initially */
+  Bool initialState(Real x, Real y, Real v, Real w, Real r, Real dx, Real dy, Real xo, Real yo, Real xc, Real yc) <-> (
+    v = 0
+    & (x-xo)^2 + (y-yo)^2 > 0
+    & isWellformedDir(x, y, v, w, r, dx, dy, xc, yc)
+  );
+
+  /* Under these assumptions we guarantee safety */
+  Bool assumptions(Real x, Real y, Real v, Real w, Real r, Real dx, Real dy, Real xo, Real yo, Real xc, Real yc) <->
+    bounds() & initialState(x, y, v, w, r, dx, dy, xo, yo, xc, yc);
+
+  // @safety: penalty=-1000, on_failure=truncate:status=failure, on_success=continue:status=none
+  /* Conditions that are true on each loop iteration */
+  Bool loopinv(Real x, Real y, Real v, Real w, Real r, Real dx, Real dy, Real xo, Real yo, Real xc, Real yc) <-> (
+    v >= 0
+    & isWellformedDir(x, y, v, w, r, dx, dy, xc, yc)
+    & (v>0 -> abs(x-xo) > stopDist(v) | abs(y-yo) > stopDist(v) | abs(abs(r) - ((xo-xc)^2 + (yo-yc)^2)^(1/2)) > V*v/b)
+  );
+
+  // @safety: penalty=-1000, on_failure=truncate:status=failure, on_success=continue:status=none
+  Bool ensure(Real v, Real x, Real y, Real xo, Real yo) <-> (v>0 -> (x - xo)^2 + (y - yo)^2 > 0);
+
+  HP obstacleFunc ::= {
+    vxo := *; vyo := *;
+    ?vxo^2+vyo^2<=V^2;
+  };
+
+  HP controlFunc ::= {
+    /* brake on current curve */
+    { a := -b; }
+    ++
+    /* remain stopped and choose a new direction/curve */
+    { ?v = 0; a := 0; w := 0; { dx:=-dx;dy:=-dy; ++ dx:=dx;dy:=dy; }; r := *; xc := *; yc := *;
+      ?(r!=0 & r^2 = (x-xc)^2+(y-yc)^2 & dx=-(y-yc)/r & dy=(x-xc)/r & r*w=v); }
+    ++
+    /* choose a new safe curve */
+    { a := *; ?-b<=a & a<=A;
+      w := *; ?-W<=w & w<=W;
+      r := *;
+      xc := *; yc := *;
+
+      xo := *; yo := *;
+
+      ?(r!=0 & r^2 = (x-xc)^2+(y-yc)^2 & dx=-(y-yc)/r & dy=(x-xc)/r & r*w=v);
+
+      {
+        ?(v+a*ep>=0);
+        ?abs(x-xo) > admissibleSeparationG(v,a) | abs(y-yo) > admissibleSeparationG(v,a) | trajectoryDist(r,xo,xc,yo,yc) > V*(ep + (v+a*ep)/b);
+      }
+      ++
+      {
+        ?!(v+a*ep>=0);
+        ?abs(x-xo) > admissibleSeparationL(v,a) | abs(y-yo) > admissibleSeparationL(v,a) | trajectoryDist(r,xo,xc,yo,yc) > -V*v/a;
+      }
+    }
+  };
+
+  HP stepFunc ::= {
+    x' = v * dx, y' = v * dy, v' = a,
+    dx' = -w * dy, dy' = w * dx, w' = a/r,
+    xo' = vxo, yo' = vyo,
+    t' = 1 & t <= ep & v >= 0
+  };
+
+  HP dwwpdl ::= {
+    {
+      obstacleFunc;
+      controlFunc;
+      t := 0;
+    }
+    {
+      stepFunc;
+    }
+  }*@invariant(loopinv(x, y, v, w, r, dx, dy, xo, yo, xc, yc));
+
+End.
+
+ProgramVariables
+  // @var: bound=[0:100], initial_value=10, def="robot position: x at the initial state"
+  Real x;    /* robot position: x */
+  // @var: bound=[0:100], initial_value=10, def="robot position: y at the initial state"
+  Real y;    /* robot position: y */
+  // @var: bound=[0:20], initial_value=0, def="robot starts at rest"
+  Real v;    /* robot translational velocity */
+  // @var: bound=[-10:10], initial_value=0, def="robot acceleration at the initial state"
+  Real a;    /* robot translational acceleration */
+  // @var: bound=[-1:1], initial_value=-1, def="initial robot direction: x component"
+  Real dx;   /* robot orientation: x */
+  // @var: bound=[-1:1], initial_value=0, def="initial robot direction: y component"
+  Real dy;   /* robot orientation: y */
+  // @var: bound=[-2:2], initial_value=0, def="initial robot rotational velocity"
+  Real w;    /* robot rotational velocity */
+  // @var: bound=[-1000:1000], initial_value=1, def="initial robot curve radius"
+  Real r;    /* robot curve radius */
+  // @var: bound=[0:100], initial_value=10, def="initial center of curvature: x"
+  Real xc;
+  // @var: bound=[0:100], initial_value=9, def="initial center of curvature: y"
+  Real yc;
+  // @var: bound=[0:100], def="position of closest obstacle on curve: x"
+  Real xo;   /* position of closest obstacle on curve */
+  // @var: bound=[0:100], def="position of closest obstacle on curve: y"
+  Real yo;
+  // @var: bound=[-5:5], def="obstacle velocity: x component"
+  Real vxo;  /* velocity vector of obstacle */
+  // @var: bound=[-5:5], def="obstacle velocity: y component"
+  Real vyo;
+  // @var: bound=[0:1], def="time elapsed in current control step"
+  Real t;    /* time */
+End.
+
+Problem
+assumptions(x, y, v, w, r, dx, dy, xo, yo, xc, yc) ->
+  [ dwwpdl; ]ensure(v, x, y, xo, yo)
+End.

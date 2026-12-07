@@ -182,8 +182,7 @@ class KeYmaeraParser:
                 continue # Continue the loop to check for more operators
 
             # Handle comparison operators (Term op Term -> Formula)
-            if op in ['=', '>', '<', '>=', '<='
-, '!=']:
+            if op in ['=', '>', '<', '>=', '<=', '!=']:
                 if not isinstance(left_node, Term):
                     raise ValueError(f"Comparison operator '{op}' expects a term on its left, but found a formula: {left_node}")
                 self._consume_token()

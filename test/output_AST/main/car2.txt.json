@@ -1,0 +1,1820 @@
+{
+  "_type": "KeYmaeraModel",
+  "entries": [
+    {
+      "_type": "ArchiveEntry",
+      "definitions": {
+        "_type": "DefinitionsBlock",
+        "defs": [
+          {
+            "_type": "FuncDef",
+            "annotations": {
+              "const": {
+                "bound": 0.2,
+                "def": "time limit for control decisions"
+              }
+            },
+            "args": [],
+            "body": {
+              "_type": "Literal",
+              "value": 1.0
+            },
+            "name": "ep",
+            "type": "Real"
+          },
+          {
+            "_type": "FuncDef",
+            "annotations": {
+              "const": {
+                "bound": 1.0,
+                "def": "minimum braking capability of the robot"
+              }
+            },
+            "args": [],
+            "body": {
+              "_type": "Literal",
+              "value": 1.0
+            },
+            "name": "b",
+            "type": "Real"
+          },
+          {
+            "_type": "FuncDef",
+            "annotations": {
+              "const": {
+                "bound": 1.0,
+                "def": "maximum acceleration"
+              }
+            },
+            "args": [],
+            "body": {
+              "_type": "Literal",
+              "value": 1.0
+            },
+            "name": "A",
+            "type": "Real"
+          },
+          {
+            "_type": "FuncDef",
+            "annotations": {
+              "const": {
+                "bound": 15.0,
+                "def": "goal area size"
+              }
+            },
+            "args": [],
+            "body": {
+              "_type": "Literal",
+              "value": 1.0
+            },
+            "name": "GDelta",
+            "type": "Real"
+          },
+          {
+            "_type": "FuncDef",
+            "annotations": {
+              "const": {
+                "bound": 5.0,
+                "def": "maximum robot velocity"
+              }
+            },
+            "args": [],
+            "body": {
+              "_type": "Literal",
+              "value": 1.0
+            },
+            "name": "Vmax",
+            "type": "Real"
+          },
+          {
+            "_type": "FuncDef",
+            "annotations": {},
+            "args": [
+              {
+                "_type": "VarRef",
+                "name": "xg"
+              }
+            ],
+            "body": {
+              "_type": "BinaryTermOp",
+              "left": {
+                "_type": "VarRef",
+                "name": "xg"
+              },
+              "op": "-",
+              "right": {
+                "_type": "VarRef",
+                "name": "GDelta"
+              }
+            },
+            "name": "waypointStartDist",
+            "type": "Real"
+          },
+          {
+            "_type": "FuncDef",
+            "annotations": {},
+            "args": [
+              {
+                "_type": "VarRef",
+                "name": "xg"
+              }
+            ],
+            "body": {
+              "_type": "BinaryTermOp",
+              "left": {
+                "_type": "VarRef",
+                "name": "xg"
+              },
+              "op": "+",
+              "right": {
+                "_type": "VarRef",
+                "name": "GDelta"
+              }
+            },
+            "name": "waypointEndDist",
+            "type": "Real"
+          },
+          {
+            "_type": "FuncDef",
+            "annotations": {},
+            "args": [],
+            "body": {
+              "_type": "BinaryTermOp",
+              "left": {
+                "_type": "VarRef",
+                "name": "A"
+              },
+              "op": "*",
+              "right": {
+                "_type": "VarRef",
+                "name": "ep"
+              }
+            },
+            "name": "minV",
+            "type": "Real"
+          },
+          {
+            "_type": "FuncDef",
+            "annotations": {},
+            "args": [
+              {
+                "_type": "VarRef",
+                "name": "g"
+              }
+            ],
+            "body": {
+              "_type": "BinaryTermOp",
+              "left": {
+                "_type": "FunctionCall",
+                "args": [
+                  {
+                    "_type": "VarRef",
+                    "name": "g"
+                  }
+                ],
+                "name": "waypointStartDist"
+              },
+              "op": "/",
+              "right": {
+                "_type": "VarRef",
+                "name": "minV"
+              }
+            },
+            "name": "maxTravelTime",
+            "type": "Real"
+          },
+          {
+            "_type": "FuncDef",
+            "annotations": {},
+            "args": [
+              {
+                "_type": "VarRef",
+                "name": "v"
+              }
+            ],
+            "body": {
+              "_type": "BinaryTermOp",
+              "left": {
+                "_type": "VarRef",
+                "name": "v"
+              },
+              "op": "/",
+              "right": {
+                "_type": "VarRef",
+                "name": "b"
+              }
+            },
+            "name": "stopTime",
+            "type": "Real"
+          },
+          {
+            "_type": "FuncDef",
+            "annotations": {},
+            "args": [
+              {
+                "_type": "VarRef",
+                "name": "v"
+              }
+            ],
+            "body": {
+              "_type": "BinaryTermOp",
+              "left": {
+                "_type": "VarRef",
+                "name": "ep"
+              },
+              "op": "-",
+              "right": {
+                "_type": "BinaryTermOp",
+                "left": {
+                  "_type": "VarRef",
+                  "name": "v"
+                },
+                "op": "/",
+                "right": {
+                  "_type": "VarRef",
+                  "name": "A"
+                }
+              }
+            },
+            "name": "speedUpTime",
+            "type": "Real"
+          },
+          {
+            "_type": "FuncDef",
+            "annotations": {},
+            "args": [
+              {
+                "_type": "VarRef",
+                "name": "v"
+              }
+            ],
+            "body": {
+              "_type": "BinaryTermOp",
+              "left": {
+                "_type": "BinaryTermOp",
+                "left": {
+                  "_type": "VarRef",
+                  "name": "v"
+                },
+                "op": "^",
+                "right": {
+                  "_type": "Literal",
+                  "value": 2.0
+                }
+              },
+              "op": "/",
+              "right": {
+                "_type": "BinaryTermOp",
+                "left": {
+                  "_type": "Literal",
+                  "value": 2.0
+                },
+                "op": "*",
+                "right": {
+                  "_type": "VarRef",
+                  "name": "b"
+                }
+              }
+            },
+            "name": "stopDist",
+            "type": "Real"
+          },
+          {
+            "_type": "FuncDef",
+            "annotations": {},
+            "args": [
+              {
+                "_type": "VarRef",
+                "name": "v"
+              }
+            ],
+            "body": {
+              "_type": "BinaryTermOp",
+              "left": {
+                "_type": "BinaryTermOp",
+                "left": {
+                  "_type": "BinaryTermOp",
+                  "left": {
+                    "_type": "VarRef",
+                    "name": "A"
+                  },
+                  "op": "/",
+                  "right": {
+                    "_type": "VarRef",
+                    "name": "b"
+                  }
+                },
+                "op": "+",
+                "right": {
+                  "_type": "Literal",
+                  "value": 1.0
+                }
+              },
+              "op": "*",
+              "right": {
+                "_type": "BinaryTermOp",
+                "left": {
+                  "_type": "BinaryTermOp",
+                  "left": {
+                    "_type": "BinaryTermOp",
+                    "left": {
+                      "_type": "VarRef",
+                      "name": "A"
+                    },
+                    "op": "/",
+                    "right": {
+                      "_type": "Literal",
+                      "value": 2.0
+                    }
+                  },
+                  "op": "*",
+                  "right": {
+                    "_type": "BinaryTermOp",
+                    "left": {
+                      "_type": "VarRef",
+                      "name": "ep"
+                    },
+                    "op": "^",
+                    "right": {
+                      "_type": "Literal",
+                      "value": 2.0
+                    }
+                  }
+                },
+                "op": "+",
+                "right": {
+                  "_type": "BinaryTermOp",
+                  "left": {
+                    "_type": "VarRef",
+                    "name": "ep"
+                  },
+                  "op": "*",
+                  "right": {
+                    "_type": "VarRef",
+                    "name": "v"
+                  }
+                }
+              }
+            },
+            "name": "accComp",
+            "type": "Real"
+          },
+          {
+            "_type": "PredDef",
+            "annotations": {},
+            "args": [],
+            "body": {
+              "_type": "BinaryFormulaOp",
+              "left": {
+                "_type": "BinaryFormulaOp",
+                "left": {
+                  "_type": "BinaryFormulaOp",
+                  "left": {
+                    "_type": "BinaryFormulaOp",
+                    "left": {
+                      "_type": "Comparison",
+                      "left": {
+                        "_type": "VarRef",
+                        "name": "A"
+                      },
+                      "op": ">",
+                      "right": {
+                        "_type": "Literal",
+                        "value": 0.0
+                      }
+                    },
+                    "op": "&",
+                    "right": {
+                      "_type": "Comparison",
+                      "left": {
+                        "_type": "VarRef",
+                        "name": "b"
+                      },
+                      "op": ">",
+                      "right": {
+                        "_type": "Literal",
+                        "value": 0.0
+                      }
+                    }
+                  },
+                  "op": "&",
+                  "right": {
+                    "_type": "Comparison",
+                    "left": {
+                      "_type": "VarRef",
+                      "name": "ep"
+                    },
+                    "op": ">",
+                    "right": {
+                      "_type": "Literal",
+                      "value": 0.0
+                    }
+                  }
+                },
+                "op": "&",
+                "right": {
+                  "_type": "Comparison",
+                  "left": {
+                    "_type": "VarRef",
+                    "name": "Vmax"
+                  },
+                  "op": ">=",
+                  "right": {
+                    "_type": "BinaryTermOp",
+                    "left": {
+                      "_type": "BinaryTermOp",
+                      "left": {
+                        "_type": "Literal",
+                        "value": 2.0
+                      },
+                      "op": "*",
+                      "right": {
+                        "_type": "VarRef",
+                        "name": "A"
+                      }
+                    },
+                    "op": "*",
+                    "right": {
+                      "_type": "VarRef",
+                      "name": "ep"
+                    }
+                  }
+                }
+              },
+              "op": "&",
+              "right": {
+                "_type": "Comparison",
+                "left": {
+                  "_type": "VarRef",
+                  "name": "GDelta"
+                },
+                "op": ">",
+                "right": {
+                  "_type": "BinaryTermOp",
+                  "left": {
+                    "_type": "BinaryTermOp",
+                    "left": {
+                      "_type": "VarRef",
+                      "name": "Vmax"
+                    },
+                    "op": "*",
+                    "right": {
+                      "_type": "VarRef",
+                      "name": "ep"
+                    }
+                  },
+                  "op": "+",
+                  "right": {
+                    "_type": "BinaryTermOp",
+                    "left": {
+                      "_type": "BinaryTermOp",
+                      "left": {
+                        "_type": "VarRef",
+                        "name": "Vmax"
+                      },
+                      "op": "^",
+                      "right": {
+                        "_type": "Literal",
+                        "value": 2.0
+                      }
+                    },
+                    "op": "/",
+                    "right": {
+                      "_type": "BinaryTermOp",
+                      "left": {
+                        "_type": "Literal",
+                        "value": 2.0
+                      },
+                      "op": "*",
+                      "right": {
+                        "_type": "VarRef",
+                        "name": "b"
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "name": "bounds",
+            "type": "Bool"
+          },
+          {
+            "_type": "PredDef",
+            "annotations": {},
+            "args": [
+              {
+                "_type": "VarRef",
+                "name": "xr"
+              },
+              {
+                "_type": "VarRef",
+                "name": "vr"
+              },
+              {
+                "_type": "VarRef",
+                "name": "xg"
+              },
+              {
+                "_type": "VarRef",
+                "name": "T"
+              }
+            ],
+            "body": {
+              "_type": "BinaryFormulaOp",
+              "left": {
+                "_type": "BinaryFormulaOp",
+                "left": {
+                  "_type": "Comparison",
+                  "left": {
+                    "_type": "VarRef",
+                    "name": "vr"
+                  },
+                  "op": "=",
+                  "right": {
+                    "_type": "Literal",
+                    "value": 0.0
+                  }
+                },
+                "op": "&",
+                "right": {
+                  "_type": "Comparison",
+                  "left": {
+                    "_type": "VarRef",
+                    "name": "xr"
+                  },
+                  "op": "<",
+                  "right": {
+                    "_type": "FunctionCall",
+                    "args": [
+                      {
+                        "_type": "VarRef",
+                        "name": "xg"
+                      }
+                    ],
+                    "name": "waypointStartDist"
+                  }
+                }
+              },
+              "op": "&",
+              "right": {
+                "_type": "Comparison",
+                "left": {
+                  "_type": "VarRef",
+                  "name": "T"
+                },
+                "op": ">",
+                "right": {
+                  "_type": "BinaryTermOp",
+                  "left": {
+                    "_type": "BinaryTermOp",
+                    "left": {
+                      "_type": "BinaryTermOp",
+                      "left": {
+                        "_type": "VarRef",
+                        "name": "ep"
+                      },
+                      "op": "+",
+                      "right": {
+                        "_type": "FunctionCall",
+                        "args": [
+                          {
+                            "_type": "BinaryTermOp",
+                            "left": {
+                              "_type": "VarRef",
+                              "name": "xg"
+                            },
+                            "op": "-",
+                            "right": {
+                              "_type": "VarRef",
+                              "name": "xr"
+                            }
+                          }
+                        ],
+                        "name": "maxTravelTime"
+                      }
+                    },
+                    "op": "+",
+                    "right": {
+                      "_type": "VarRef",
+                      "name": "ep"
+                    }
+                  },
+                  "op": "+",
+                  "right": {
+                    "_type": "FunctionCall",
+                    "args": [
+                      {
+                        "_type": "VarRef",
+                        "name": "Vmax"
+                      }
+                    ],
+                    "name": "stopTime"
+                  }
+                }
+              }
+            },
+            "name": "initialState",
+            "type": "Bool"
+          },
+          {
+            "_type": "PredDef",
+            "annotations": {},
+            "args": [
+              {
+                "_type": "VarRef",
+                "name": "xr"
+              },
+              {
+                "_type": "VarRef",
+                "name": "vr"
+              },
+              {
+                "_type": "VarRef",
+                "name": "xg"
+              },
+              {
+                "_type": "VarRef",
+                "name": "T"
+              }
+            ],
+            "body": {
+              "_type": "BinaryFormulaOp",
+              "left": {
+                "_type": "PredicateCall",
+                "args": [],
+                "name": "bounds"
+              },
+              "op": "&",
+              "right": {
+                "_type": "PredicateCall",
+                "args": [
+                  {
+                    "_type": "VarRef",
+                    "name": "xr"
+                  },
+                  {
+                    "_type": "VarRef",
+                    "name": "vr"
+                  },
+                  {
+                    "_type": "VarRef",
+                    "name": "xg"
+                  },
+                  {
+                    "_type": "VarRef",
+                    "name": "T"
+                  }
+                ],
+                "name": "initialState"
+              }
+            },
+            "name": "assumptions",
+            "type": "Bool"
+          },
+          {
+            "_type": "PredDef",
+            "annotations": {
+              "safety": {
+                "on_failure": "truncate:status=failure",
+                "penalty": "-0.05*vr"
+              }
+            },
+            "args": [
+              {
+                "_type": "VarRef",
+                "name": "xr"
+              },
+              {
+                "_type": "VarRef",
+                "name": "vr"
+              },
+              {
+                "_type": "VarRef",
+                "name": "xg"
+              },
+              {
+                "_type": "VarRef",
+                "name": "T"
+              }
+            ],
+            "body": {
+              "_type": "BinaryFormulaOp",
+              "left": {
+                "_type": "BinaryFormulaOp",
+                "left": {
+                  "_type": "BinaryFormulaOp",
+                  "left": {
+                    "_type": "BinaryFormulaOp",
+                    "left": {
+                      "_type": "Comparison",
+                      "left": {
+                        "_type": "Literal",
+                        "value": 0.0
+                      },
+                      "op": "<=",
+                      "right": {
+                        "_type": "VarRef",
+                        "name": "vr"
+                      }
+                    },
+                    "op": "&",
+                    "right": {
+                      "_type": "Comparison",
+                      "left": {
+                        "_type": "VarRef",
+                        "name": "vr"
+                      },
+                      "op": "<=",
+                      "right": {
+                        "_type": "VarRef",
+                        "name": "Vmax"
+                      }
+                    }
+                  },
+                  "op": "&",
+                  "right": {
+                    "_type": "Comparison",
+                    "left": {
+                      "_type": "BinaryTermOp",
+                      "left": {
+                        "_type": "VarRef",
+                        "name": "xr"
+                      },
+                      "op": "+",
+                      "right": {
+                        "_type": "FunctionCall",
+                        "args": [
+                          {
+                            "_type": "VarRef",
+                            "name": "vr"
+                          }
+                        ],
+                        "name": "stopDist"
+                      }
+                    },
+                    "op": "<",
+                    "right": {
+                      "_type": "FunctionCall",
+                      "args": [
+                        {
+                          "_type": "VarRef",
+                          "name": "xg"
+                        }
+                      ],
+                      "name": "waypointEndDist"
+                    }
+                  }
+                },
+                "op": "&",
+                "right": {
+                  "_type": "BinaryFormulaOp",
+                  "left": {
+                    "_type": "Comparison",
+                    "left": {
+                      "_type": "FunctionCall",
+                      "args": [
+                        {
+                          "_type": "VarRef",
+                          "name": "xg"
+                        }
+                      ],
+                      "name": "waypointStartDist"
+                    },
+                    "op": "<",
+                    "right": {
+                      "_type": "VarRef",
+                      "name": "xr"
+                    }
+                  },
+                  "op": "->",
+                  "right": {
+                    "_type": "BinaryFormulaOp",
+                    "left": {
+                      "_type": "Comparison",
+                      "left": {
+                        "_type": "VarRef",
+                        "name": "vr"
+                      },
+                      "op": "=",
+                      "right": {
+                        "_type": "Literal",
+                        "value": 0.0
+                      }
+                    },
+                    "op": "|",
+                    "right": {
+                      "_type": "Comparison",
+                      "left": {
+                        "_type": "VarRef",
+                        "name": "T"
+                      },
+                      "op": ">=",
+                      "right": {
+                        "_type": "FunctionCall",
+                        "args": [
+                          {
+                            "_type": "VarRef",
+                            "name": "vr"
+                          }
+                        ],
+                        "name": "stopTime"
+                      }
+                    }
+                  }
+                }
+              },
+              "op": "&",
+              "right": {
+                "_type": "BinaryFormulaOp",
+                "left": {
+                  "_type": "Comparison",
+                  "left": {
+                    "_type": "VarRef",
+                    "name": "xr"
+                  },
+                  "op": "<=",
+                  "right": {
+                    "_type": "FunctionCall",
+                    "args": [
+                      {
+                        "_type": "VarRef",
+                        "name": "xg"
+                      }
+                    ],
+                    "name": "waypointStartDist"
+                  }
+                },
+                "op": "->",
+                "right": {
+                  "_type": "BinaryFormulaOp",
+                  "left": {
+                    "_type": "BinaryFormulaOp",
+                    "left": {
+                      "_type": "Comparison",
+                      "left": {
+                        "_type": "VarRef",
+                        "name": "vr"
+                      },
+                      "op": ">=",
+                      "right": {
+                        "_type": "VarRef",
+                        "name": "minV"
+                      }
+                    },
+                    "op": "&",
+                    "right": {
+                      "_type": "Comparison",
+                      "left": {
+                        "_type": "VarRef",
+                        "name": "T"
+                      },
+                      "op": ">",
+                      "right": {
+                        "_type": "BinaryTermOp",
+                        "left": {
+                          "_type": "BinaryTermOp",
+                          "left": {
+                            "_type": "FunctionCall",
+                            "args": [
+                              {
+                                "_type": "BinaryTermOp",
+                                "left": {
+                                  "_type": "VarRef",
+                                  "name": "xg"
+                                },
+                                "op": "-",
+                                "right": {
+                                  "_type": "VarRef",
+                                  "name": "xr"
+                                }
+                              }
+                            ],
+                            "name": "maxTravelTime"
+                          },
+                          "op": "+",
+                          "right": {
+                            "_type": "VarRef",
+                            "name": "ep"
+                          }
+                        },
+                        "op": "+",
+                        "right": {
+                          "_type": "FunctionCall",
+                          "args": [
+                            {
+                              "_type": "VarRef",
+                              "name": "Vmax"
+                            }
+                          ],
+                          "name": "stopTime"
+                        }
+                      }
+                    }
+                  },
+                  "op": "|",
+                  "right": {
+                    "_type": "BinaryFormulaOp",
+                    "left": {
+                      "_type": "Comparison",
+                      "left": {
+                        "_type": "VarRef",
+                        "name": "vr"
+                      },
+                      "op": "<=",
+                      "right": {
+                        "_type": "VarRef",
+                        "name": "minV"
+                      }
+                    },
+                    "op": "&",
+                    "right": {
+                      "_type": "Comparison",
+                      "left": {
+                        "_type": "VarRef",
+                        "name": "T"
+                      },
+                      "op": ">",
+                      "right": {
+                        "_type": "BinaryTermOp",
+                        "left": {
+                          "_type": "BinaryTermOp",
+                          "left": {
+                            "_type": "BinaryTermOp",
+                            "left": {
+                              "_type": "FunctionCall",
+                              "args": [
+                                {
+                                  "_type": "VarRef",
+                                  "name": "vr"
+                                }
+                              ],
+                              "name": "speedUpTime"
+                            },
+                            "op": "+",
+                            "right": {
+                              "_type": "FunctionCall",
+                              "args": [
+                                {
+                                  "_type": "BinaryTermOp",
+                                  "left": {
+                                    "_type": "VarRef",
+                                    "name": "xg"
+                                  },
+                                  "op": "-",
+                                  "right": {
+                                    "_type": "VarRef",
+                                    "name": "xr"
+                                  }
+                                }
+                              ],
+                              "name": "maxTravelTime"
+                            }
+                          },
+                          "op": "+",
+                          "right": {
+                            "_type": "VarRef",
+                            "name": "ep"
+                          }
+                        },
+                        "op": "+",
+                        "right": {
+                          "_type": "FunctionCall",
+                          "args": [
+                            {
+                              "_type": "VarRef",
+                              "name": "Vmax"
+                            }
+                          ],
+                          "name": "stopTime"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "name": "loopinv",
+            "type": "Bool"
+          },
+          {
+            "_type": "HPDef",
+            "annotations": {},
+            "body": {
+              "_type": "HPBlock",
+              "program": {
+                "_type": "Choice",
+                "left": {
+                  "_type": "HPBlock",
+                  "program": {
+                    "_type": "Sequence",
+                    "programs": [
+                      {
+                        "_type": "Test",
+                        "condition": {
+                          "_type": "Comparison",
+                          "left": {
+                            "_type": "VarRef",
+                            "name": "xr"
+                          },
+                          "op": ">",
+                          "right": {
+                            "_type": "FunctionCall",
+                            "args": [
+                              {
+                                "_type": "VarRef",
+                                "name": "xg"
+                              }
+                            ],
+                            "name": "waypointStartDist"
+                          }
+                        }
+                      },
+                      {
+                        "_type": "Assignment",
+                        "expr": {
+                          "_type": "UnaryTermOp",
+                          "op": "-",
+                          "operand": {
+                            "_type": "VarRef",
+                            "name": "b"
+                          }
+                        },
+                        "var": {
+                          "_type": "VarRef",
+                          "name": "ar"
+                        }
+                      }
+                    ]
+                  }
+                },
+                "right": {
+                  "_type": "Choice",
+                  "left": {
+                    "_type": "HPBlock",
+                    "program": {
+                      "_type": "Sequence",
+                      "programs": [
+                        {
+                          "_type": "Test",
+                          "condition": {
+                            "_type": "BinaryFormulaOp",
+                            "left": {
+                              "_type": "Comparison",
+                              "left": {
+                                "_type": "VarRef",
+                                "name": "xr"
+                              },
+                              "op": ">",
+                              "right": {
+                                "_type": "FunctionCall",
+                                "args": [
+                                  {
+                                    "_type": "VarRef",
+                                    "name": "xg"
+                                  }
+                                ],
+                                "name": "waypointStartDist"
+                              }
+                            },
+                            "op": "&",
+                            "right": {
+                              "_type": "Comparison",
+                              "left": {
+                                "_type": "VarRef",
+                                "name": "vr"
+                              },
+                              "op": "=",
+                              "right": {
+                                "_type": "Literal",
+                                "value": 0.0
+                              }
+                            }
+                          }
+                        },
+                        {
+                          "_type": "Assignment",
+                          "expr": {
+                            "_type": "Literal",
+                            "value": 0.0
+                          },
+                          "var": {
+                            "_type": "VarRef",
+                            "name": "ar"
+                          }
+                        }
+                      ]
+                    }
+                  },
+                  "right": {
+                    "_type": "Choice",
+                    "left": {
+                      "_type": "HPBlock",
+                      "program": {
+                        "_type": "Sequence",
+                        "programs": [
+                          {
+                            "_type": "Test",
+                            "condition": {
+                              "_type": "BinaryFormulaOp",
+                              "left": {
+                                "_type": "Comparison",
+                                "left": {
+                                  "_type": "VarRef",
+                                  "name": "xr"
+                                },
+                                "op": "<=",
+                                "right": {
+                                  "_type": "FunctionCall",
+                                  "args": [
+                                    {
+                                      "_type": "VarRef",
+                                      "name": "xg"
+                                    }
+                                  ],
+                                  "name": "waypointStartDist"
+                                }
+                              },
+                              "op": "&",
+                              "right": {
+                                "_type": "BinaryFormulaOp",
+                                "left": {
+                                  "_type": "Comparison",
+                                  "left": {
+                                    "_type": "BinaryTermOp",
+                                    "left": {
+                                      "_type": "BinaryTermOp",
+                                      "left": {
+                                        "_type": "VarRef",
+                                        "name": "xr"
+                                      },
+                                      "op": "+",
+                                      "right": {
+                                        "_type": "FunctionCall",
+                                        "args": [
+                                          {
+                                            "_type": "VarRef",
+                                            "name": "vr"
+                                          }
+                                        ],
+                                        "name": "stopDist"
+                                      }
+                                    },
+                                    "op": "+",
+                                    "right": {
+                                      "_type": "FunctionCall",
+                                      "args": [
+                                        {
+                                          "_type": "VarRef",
+                                          "name": "vr"
+                                        }
+                                      ],
+                                      "name": "accComp"
+                                    }
+                                  },
+                                  "op": "<",
+                                  "right": {
+                                    "_type": "FunctionCall",
+                                    "args": [
+                                      {
+                                        "_type": "VarRef",
+                                        "name": "xg"
+                                      }
+                                    ],
+                                    "name": "waypointEndDist"
+                                  }
+                                },
+                                "op": "&",
+                                "right": {
+                                  "_type": "Comparison",
+                                  "left": {
+                                    "_type": "BinaryTermOp",
+                                    "left": {
+                                      "_type": "VarRef",
+                                      "name": "vr"
+                                    },
+                                    "op": "+",
+                                    "right": {
+                                      "_type": "BinaryTermOp",
+                                      "left": {
+                                        "_type": "VarRef",
+                                        "name": "A"
+                                      },
+                                      "op": "*",
+                                      "right": {
+                                        "_type": "VarRef",
+                                        "name": "ep"
+                                      }
+                                    }
+                                  },
+                                  "op": "<=",
+                                  "right": {
+                                    "_type": "VarRef",
+                                    "name": "Vmax"
+                                  }
+                                }
+                              }
+                            }
+                          },
+                          {
+                            "_type": "Assignment",
+                            "expr": {
+                              "_type": "VarRef",
+                              "name": "A"
+                            },
+                            "var": {
+                              "_type": "VarRef",
+                              "name": "ar"
+                            }
+                          }
+                        ]
+                      }
+                    },
+                    "right": {
+                      "_type": "HPBlock",
+                      "program": {
+                        "_type": "Sequence",
+                        "programs": [
+                          {
+                            "_type": "Test",
+                            "condition": {
+                              "_type": "BinaryFormulaOp",
+                              "left": {
+                                "_type": "Comparison",
+                                "left": {
+                                  "_type": "VarRef",
+                                  "name": "xr"
+                                },
+                                "op": "<=",
+                                "right": {
+                                  "_type": "FunctionCall",
+                                  "args": [
+                                    {
+                                      "_type": "VarRef",
+                                      "name": "xg"
+                                    }
+                                  ],
+                                  "name": "waypointStartDist"
+                                }
+                              },
+                              "op": "&",
+                              "right": {
+                                "_type": "UnaryFormulaOp",
+                                "op": "!",
+                                "operand": {
+                                  "_type": "BinaryFormulaOp",
+                                  "left": {
+                                    "_type": "Comparison",
+                                    "left": {
+                                      "_type": "BinaryTermOp",
+                                      "left": {
+                                        "_type": "BinaryTermOp",
+                                        "left": {
+                                          "_type": "VarRef",
+                                          "name": "xr"
+                                        },
+                                        "op": "+",
+                                        "right": {
+                                          "_type": "FunctionCall",
+                                          "args": [
+                                            {
+                                              "_type": "VarRef",
+                                              "name": "vr"
+                                            }
+                                          ],
+                                          "name": "stopDist"
+                                        }
+                                      },
+                                      "op": "+",
+                                      "right": {
+                                        "_type": "FunctionCall",
+                                        "args": [
+                                          {
+                                            "_type": "VarRef",
+                                            "name": "vr"
+                                          }
+                                        ],
+                                        "name": "accComp"
+                                      }
+                                    },
+                                    "op": "<",
+                                    "right": {
+                                      "_type": "FunctionCall",
+                                      "args": [
+                                        {
+                                          "_type": "VarRef",
+                                          "name": "xg"
+                                        }
+                                      ],
+                                      "name": "waypointEndDist"
+                                    }
+                                  },
+                                  "op": "&",
+                                  "right": {
+                                    "_type": "Comparison",
+                                    "left": {
+                                      "_type": "BinaryTermOp",
+                                      "left": {
+                                        "_type": "VarRef",
+                                        "name": "vr"
+                                      },
+                                      "op": "+",
+                                      "right": {
+                                        "_type": "BinaryTermOp",
+                                        "left": {
+                                          "_type": "VarRef",
+                                          "name": "A"
+                                        },
+                                        "op": "*",
+                                        "right": {
+                                          "_type": "VarRef",
+                                          "name": "ep"
+                                        }
+                                      }
+                                    },
+                                    "op": "<=",
+                                    "right": {
+                                      "_type": "VarRef",
+                                      "name": "Vmax"
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          },
+                          {
+                            "_type": "Assignment",
+                            "expr": {
+                              "_type": "Literal",
+                              "value": 0.0
+                            },
+                            "var": {
+                              "_type": "VarRef",
+                              "name": "ar"
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "name": "controlFunc"
+          },
+          {
+            "_type": "HPDef",
+            "annotations": {},
+            "body": {
+              "_type": "HPBlock",
+              "program": {
+                "_type": "ODE",
+                "domain_constraint": {
+                  "_type": "BinaryFormulaOp",
+                  "left": {
+                    "_type": "Comparison",
+                    "left": {
+                      "_type": "VarRef",
+                      "name": "t"
+                    },
+                    "op": "<=",
+                    "right": {
+                      "_type": "VarRef",
+                      "name": "ep"
+                    }
+                  },
+                  "op": "&",
+                  "right": {
+                    "_type": "Comparison",
+                    "left": {
+                      "_type": "VarRef",
+                      "name": "vr"
+                    },
+                    "op": ">=",
+                    "right": {
+                      "_type": "Literal",
+                      "value": 0.0
+                    }
+                  }
+                },
+                "equations": [
+                  {
+                    "_type": "ODEEquation",
+                    "expr": {
+                      "_type": "VarRef",
+                      "name": "vr"
+                    },
+                    "var": {
+                      "_type": "VarRef",
+                      "name": "xr"
+                    }
+                  },
+                  {
+                    "_type": "ODEEquation",
+                    "expr": {
+                      "_type": "VarRef",
+                      "name": "ar"
+                    },
+                    "var": {
+                      "_type": "VarRef",
+                      "name": "vr"
+                    }
+                  },
+                  {
+                    "_type": "ODEEquation",
+                    "expr": {
+                      "_type": "Literal",
+                      "value": 1.0
+                    },
+                    "var": {
+                      "_type": "VarRef",
+                      "name": "t"
+                    }
+                  },
+                  {
+                    "_type": "ODEEquation",
+                    "expr": {
+                      "_type": "UnaryTermOp",
+                      "op": "-",
+                      "operand": {
+                        "_type": "Literal",
+                        "value": 1.0
+                      }
+                    },
+                    "var": {
+                      "_type": "VarRef",
+                      "name": "T"
+                    }
+                  }
+                ]
+              }
+            },
+            "name": "stepFunc"
+          },
+          {
+            "_type": "HPDef",
+            "annotations": {},
+            "body": {
+              "_type": "HPBlock",
+              "program": {
+                "_type": "Iteration",
+                "invariant": {
+                  "_type": "PredicateCall",
+                  "args": [
+                    {
+                      "_type": "VarRef",
+                      "name": "xr"
+                    },
+                    {
+                      "_type": "VarRef",
+                      "name": "vr"
+                    },
+                    {
+                      "_type": "VarRef",
+                      "name": "xg"
+                    },
+                    {
+                      "_type": "VarRef",
+                      "name": "T"
+                    }
+                  ],
+                  "name": "loopinv"
+                },
+                "program": {
+                  "_type": "HPBlock",
+                  "program": {
+                    "_type": "Sequence",
+                    "programs": [
+                      {
+                        "_type": "HPBlock",
+                        "program": {
+                          "_type": "Sequence",
+                          "programs": [
+                            {
+                              "_type": "VarRef",
+                              "name": "controlFunc"
+                            },
+                            {
+                              "_type": "Assignment",
+                              "expr": {
+                                "_type": "Literal",
+                                "value": 0.0
+                              },
+                              "var": {
+                                "_type": "VarRef",
+                                "name": "t"
+                              }
+                            }
+                          ]
+                        }
+                      },
+                      {
+                        "_type": "HPBlock",
+                        "program": {
+                          "_type": "VarRef",
+                          "name": "stepFunc"
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            "name": "dwwpdl"
+          },
+          {
+            "_type": "PredDef",
+            "annotations": {
+              "progress": {
+                "on_failure": "terminate:status=failure",
+                "on_success": "terminate:status=success",
+                "reward": 1000.0,
+                "shape": "100 - 5*vr^2"
+              }
+            },
+            "args": [
+              {
+                "_type": "VarRef",
+                "name": "xr"
+              },
+              {
+                "_type": "VarRef",
+                "name": "vr"
+              },
+              {
+                "_type": "VarRef",
+                "name": "xg"
+              }
+            ],
+            "body": {
+              "_type": "BinaryFormulaOp",
+              "left": {
+                "_type": "BinaryFormulaOp",
+                "left": {
+                  "_type": "Comparison",
+                  "left": {
+                    "_type": "FunctionCall",
+                    "args": [
+                      {
+                        "_type": "VarRef",
+                        "name": "xg"
+                      }
+                    ],
+                    "name": "waypointStartDist"
+                  },
+                  "op": "<",
+                  "right": {
+                    "_type": "VarRef",
+                    "name": "xr"
+                  }
+                },
+                "op": "&",
+                "right": {
+                  "_type": "Comparison",
+                  "left": {
+                    "_type": "VarRef",
+                    "name": "vr"
+                  },
+                  "op": "<",
+                  "right": {
+                    "_type": "Literal",
+                    "value": 0.2
+                  }
+                }
+              },
+              "op": "&",
+              "right": {
+                "_type": "Comparison",
+                "left": {
+                  "_type": "VarRef",
+                  "name": "vr"
+                },
+                "op": ">=",
+                "right": {
+                  "_type": "Literal",
+                  "value": 0.0
+                }
+              }
+            },
+            "name": "ensure",
+            "type": "Bool"
+          }
+        ]
+      },
+      "kind": "IJRR17",
+      "name": "Theorem 14: Reach waypoint with deadline",
+      "problem": {
+        "_type": "ProblemBlock",
+        "formula": {
+          "_type": "BinaryFormulaOp",
+          "left": {
+            "_type": "PredicateCall",
+            "args": [
+              {
+                "_type": "VarRef",
+                "name": "xr"
+              },
+              {
+                "_type": "VarRef",
+                "name": "vr"
+              },
+              {
+                "_type": "VarRef",
+                "name": "xg"
+              },
+              {
+                "_type": "VarRef",
+                "name": "T"
+              }
+            ],
+            "name": "assumptions"
+          },
+          "op": "->",
+          "right": {
+            "_type": "BinaryFormulaOp",
+            "left": {
+              "_type": "ModalFormula",
+              "formula": {
+                "_type": "BinaryFormulaOp",
+                "left": {
+                  "_type": "Comparison",
+                  "left": {
+                    "_type": "VarRef",
+                    "name": "xr"
+                  },
+                  "op": "<",
+                  "right": {
+                    "_type": "FunctionCall",
+                    "args": [
+                      {
+                        "_type": "VarRef",
+                        "name": "xg"
+                      }
+                    ],
+                    "name": "waypointEndDist"
+                  }
+                },
+                "op": "&",
+                "right": {
+                  "_type": "BinaryFormulaOp",
+                  "left": {
+                    "_type": "Comparison",
+                    "left": {
+                      "_type": "VarRef",
+                      "name": "T"
+                    },
+                    "op": "<=",
+                    "right": {
+                      "_type": "Literal",
+                      "value": 0.0
+                    }
+                  },
+                  "op": "->",
+                  "right": {
+                    "_type": "PredicateCall",
+                    "args": [
+                      {
+                        "_type": "VarRef",
+                        "name": "xr"
+                      },
+                      {
+                        "_type": "VarRef",
+                        "name": "vr"
+                      },
+                      {
+                        "_type": "VarRef",
+                        "name": "xg"
+                      }
+                    ],
+                    "name": "ensure"
+                  }
+                }
+              },
+              "modality": "box",
+              "program": {
+                "_type": "VarRef",
+                "name": "dwwpdl"
+              }
+            },
+            "op": "&",
+            "right": {
+              "_type": "ModalFormula",
+              "formula": {
+                "_type": "PredicateCall",
+                "args": [
+                  {
+                    "_type": "VarRef",
+                    "name": "xr"
+                  },
+                  {
+                    "_type": "VarRef",
+                    "name": "vr"
+                  },
+                  {
+                    "_type": "VarRef",
+                    "name": "xg"
+                  }
+                ],
+                "name": "ensure"
+              },
+              "modality": "diamond",
+              "program": {
+                "_type": "VarRef",
+                "name": "dwwpdl"
+              }
+            }
+          }
+        }
+      },
+      "program_variables": {
+        "_type": "ProgramVariablesBlock",
+        "vars": [
+          {
+            "_type": "ProgramVariableDecl",
+            "annotations": {
+              "var": {
+                "bound": [
+                  0.0,
+                  100.0
+                ],
+                "def": "robot position: x"
+              }
+            },
+            "name": "xr",
+            "type": "Real"
+          },
+          {
+            "_type": "ProgramVariableDecl",
+            "annotations": {
+              "var": {
+                "bound": [
+                  0.0,
+                  20.0
+                ],
+                "def": "robot translational velocity"
+              }
+            },
+            "name": "vr",
+            "type": "Real"
+          },
+          {
+            "_type": "ProgramVariableDecl",
+            "annotations": {
+              "var": {
+                "bound": [
+                  -10.0,
+                  10.0
+                ],
+                "def": "robot translational acceleration"
+              }
+            },
+            "name": "ar",
+            "type": "Real"
+          },
+          {
+            "_type": "ProgramVariableDecl",
+            "annotations": {
+              "var": {
+                "bound": [
+                  0.0,
+                  200.0
+                ],
+                "def": "goal position: x"
+              }
+            },
+            "name": "xg",
+            "type": "Real"
+          },
+          {
+            "_type": "ProgramVariableDecl",
+            "annotations": {
+              "var": {
+                "bound": [
+                  0.0,
+                  1.0
+                ],
+                "def": "time elapsed in current control step"
+              }
+            },
+            "name": "t",
+            "type": "Real"
+          },
+          {
+            "_type": "ProgramVariableDecl",
+            "annotations": {
+              "var": {
+                "bound": [
+                  0.0,
+                  1000.0
+                ],
+                "def": "global time remaining until deadline"
+              }
+            },
+            "name": "T",
+            "type": "Real"
+          }
+        ]
+      },
+      "tactics": []
+    }
+  ]
+}
