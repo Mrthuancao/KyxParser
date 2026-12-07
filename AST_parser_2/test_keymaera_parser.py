@@ -23,6 +23,54 @@ from ast_config import (
 
 class TestKeYmaeraParser(unittest.TestCase):
 
+    def test_generic_action_and_observation_spaces_without_controller(self):
+        model_text = '''
+        Theorem "generic spaces"
+        Definitions
+            Real ep = 0.1;
+        End.
+        ProgramVariables
+            Real ar;
+            Real x;
+        End.
+        Problem
+            ar = 0 & x = 0 -> [{x' = ar}] true
+        End.
+        '''
+        model = KeYmaeraParser(model_text).parse()
+        generated_code = GymnasiumEnvironmentGenerator(
+            'GenericSpaces'
+        ).generate_environment_code(model)
+        namespace = {'__name__': 'generic_spaces_test'}
+        exec(compile(generated_code, '<generic-spaces>', 'exec'), namespace)
+        env_class = namespace['KeYmaeraGymEnv']
+
+        continuous_env = env_class(config_override={
+            'action_space_bounds': {'ar': {'min': '-1', 'max': '1'}},
+            'observation_space_bounds': {
+                'ar': {'min': '-2', 'max': '2'},
+                'x': {'min': '-5', 'max': '5'},
+            },
+        })
+        self.addCleanup(continuous_env.close)
+        self.assertEqual(continuous_env.action_space.shape, (1,))
+        self.assertEqual(continuous_env.action_variable_names, ['ar'])
+        self.assertEqual(continuous_env.observation_variable_names, ['ar', 'x'])
+        self.assertEqual(continuous_env.observation_space.shape, (2,))
+
+        discrete_env = env_class(config_override={
+            'action_space_type': 'discrete',
+            'action_space_bounds': {'n': 3},
+            'observation_space_bounds': {
+                'ar': {'min': '-2', 'max': '2'},
+                'x': {'min': '-5', 'max': '5'},
+            },
+        })
+        self.addCleanup(discrete_env.close)
+        self.assertEqual(discrete_env.action_space.n, 3)
+        self.assertEqual(discrete_env.action_variable_names, [])
+        self.assertEqual(discrete_env.observation_space.shape, (2,))
+
     def test_bare_constant_declarations_are_not_generated_as_recursive_functions(self):
         model_text = '''
         Definitions

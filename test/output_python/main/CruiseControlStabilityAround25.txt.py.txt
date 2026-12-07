@@ -439,48 +439,55 @@ class KeYmaeraGymEnv(gym.Env):
             self._validate_constants_against_bounds(concrete_constants)
 
     def _setup_spaces(self):
-        # Give the agent an opaque ID for a complete path through the control AST.
         if self.control_flow_program_ast:
-            num_choices = len(self.control_choice_paths)
-            
-            if num_choices > 0:
-                self.action_space_type = 'discrete'
-                self.action_space = spaces.Discrete(num_choices)
-                self.action_variable_names = ['control_choice']
-                self._debug_print(f"DEBUG: Action space set to Discrete({num_choices}) based on complete control paths.")
-            else:
-                raise ValueError("controlFunc is a Choice but no valid branches found.")
-        elif self.control_flow_program_ast:
-            # If controlFunc is present but not a Choice, it's a single, fixed discrete action.
-            # Or it could be a NondetAssignment, which is more complex.
-            # For now, if it's not a Choice, assume it's a single "action" that executes the HP.
-            self.action_space_type = 'discrete'
-            self.action_space = spaces.Discrete(1)
-            self.action_variable_names = ['control_choice']
-            self._debug_print(f"DEBUG: Action space set to Discrete(1) based on controlFunc (not a Choice).")
-        else: # Fallback to continuous if no controlFunc or it's not interpretable
-            self.action_space_type = self.config.get('action_space_type', 'continuous')
-            action_bounds = self.config.get('action_space_bounds', {})
+            self._setup_controller_action_space()
+        else:
+            self._setup_configured_action_space()
 
-            if self.action_space_type == 'continuous':
-                lows = []
-                highs = []
-                self.action_variable_names = []
-                for var_name, bounds in action_bounds.items():
-                    self.action_variable_names.append(var_name)
-                    lows.append(self._evaluate_expression(bounds['min'], {}))
-                    highs.append(self._evaluate_expression(bounds['max'], {}))
-                self.action_space = spaces.Box(low=np.array(lows, dtype=np.float32),
-                                               high=np.array(highs, dtype=np.float32),
-                                               dtype=np.float32)
-            elif self.action_space_type == 'discrete':
-                n = action_bounds.get('n', 1)
-                self.action_space = spaces.Discrete(n)
-                self.action_variable_names = [] # No specific variable names for generic discrete
-            else:
-                raise ValueError(f"Unsupported action space type: {self.action_space_type}")
+        self._setup_observation_space()
 
-        observation_space_type = self.config.get('observation_space_type', 'continuous')
+    def _setup_controller_action_space(self):
+        num_choices = len(self.control_choice_paths)
+        if num_choices < 1:
+            raise ValueError("controlFunc has no valid execution paths.")
+
+        self.action_space_type = 'discrete'
+        self.action_space = spaces.Discrete(num_choices)
+        self.action_variable_names = ['control_choice']
+        self._debug_print(
+            f"DEBUG: Action space set to Discrete({num_choices}) based on complete control paths."
+        )
+
+    def _setup_configured_action_space(self):
+        self.action_space_type = self.config.get('action_space_type', 'continuous')
+        action_bounds = self.config.get('action_space_bounds', {})
+
+        if self.action_space_type == 'continuous':
+            lows = []
+            highs = []
+            self.action_variable_names = []
+            for var_name, bounds in action_bounds.items():
+                self.action_variable_names.append(var_name)
+                lows.append(self._evaluate_expression(bounds['min'], {}))
+                highs.append(self._evaluate_expression(bounds['max'], {}))
+            self.action_space = spaces.Box(
+                low=np.array(lows, dtype=np.float32),
+                high=np.array(highs, dtype=np.float32),
+                dtype=np.float32,
+            )
+        elif self.action_space_type == 'discrete':
+            n = action_bounds.get('n', 1)
+            self.action_space = spaces.Discrete(n)
+            self.action_variable_names = []
+        else:
+            raise ValueError(
+                f"Unsupported action space type: {self.action_space_type}"
+            )
+
+    def _setup_observation_space(self):
+        observation_space_type = self.config.get(
+            'observation_space_type', 'continuous'
+        )
         observation_bounds = self.config.get('observation_space_bounds', {})
 
         if observation_space_type == 'continuous':
@@ -491,13 +498,17 @@ class KeYmaeraGymEnv(gym.Env):
                 self.observation_variable_names.append(var_name)
                 lows.append(self._evaluate_expression(bounds['min'], {}))
                 highs.append(self._evaluate_expression(bounds['max'], {}))
-            self.observation_space = spaces.Box(low=np.array(lows, dtype=np.float32),
-                                                high=np.array(highs, dtype=np.float32),
-                                                dtype=np.float32)
+            self.observation_space = spaces.Box(
+                low=np.array(lows, dtype=np.float32),
+                high=np.array(highs, dtype=np.float32),
+                dtype=np.float32,
+            )
         elif observation_space_type == 'discrete':
             raise NotImplementedError("Discrete observation space not yet supported.")
         else:
-            raise ValueError(f"Unsupported observation space type: {observation_space_type}")
+            raise ValueError(
+                f"Unsupported observation space type: {observation_space_type}"
+            )
 
     def _enumerate_control_choice_paths(self, node):
         if isinstance(node, HPBlock):
