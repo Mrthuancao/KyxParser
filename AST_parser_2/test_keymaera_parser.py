@@ -151,7 +151,7 @@ class TestKeYmaeraParser(unittest.TestCase):
                 'bound=[0.5:5.0]; def="minimum braking capability of the robot"',
             'bound=1.0; def="maximum acceleration"':
                 'bound=[1.0:10.0]; def="maximum acceleration"',
-            'bound=40.0; def="goal area size"':
+            'bound=15.0; def="goal area size"':
                 'bound=[1.0:40.0]; def="goal area size"',
             'bound=5.0; def="robot cannot go faster than this"':
                 'bound=[5.0:30.0]; def="robot cannot go faster than this"',
@@ -182,7 +182,7 @@ class TestKeYmaeraParser(unittest.TestCase):
         env.close()
 
         invalid_fixed_model = Path('test/input/withBound/car2.txt').read_text(encoding='utf-8').replace(
-            'bound=40.0; def="goal area size"',
+            'bound=15.0; def="goal area size"',
             'bound=1.0; def="goal area size"',
             1,
         )
