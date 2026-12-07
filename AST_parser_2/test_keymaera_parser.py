@@ -485,6 +485,7 @@ class TestKeYmaeraParser(unittest.TestCase):
         })
         self.assertEqual(env.action_space.n, 2)
         self.assertEqual(set(env.differential_equations), {'z', 'v', 't'})
+        self.assertTrue(env.differential_domain_constraint)
 
         env.current_state.update({'z': 9.995, 'v': 1.0, 'a': 0.0, 't': 0.0})
         brake_status = env._execute_control_flow(0)

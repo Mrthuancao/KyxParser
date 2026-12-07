@@ -611,37 +611,40 @@ class KeYmaeraGymEnv(gym.Env):
 
         self._debug_print(f"DEBUG: _setup_hybrid_program: ode_program_str = '{ode_program_str}'")
 
+        equations_str = self._extract_ode_equations(ode_program_str)
+        self._parse_ode_equations(equations_str)
+
+    def _extract_ode_equations(self, ode_program_str):
         if ode_program_str.startswith('(') and ode_program_str.endswith(')'):
             ode_program_str = ode_program_str[1:-1]
 
         self._debug_print(f"DEBUG: _setup_hybrid_program: ode_program_str after paren removal = '{ode_program_str}'")
 
-        # Split using the new distinct separator
         parts = ode_program_str.split('@@@DOMAIN_CONSTRAINT@@@', 1)
-
         self._debug_print(f"DEBUG: _setup_hybrid_program: parts = {parts}")
 
-        equations_str = parts[0].strip() # Ensure no leading/trailing whitespace
+        equations_str = parts[0].strip()
         if len(parts) > 1:
             self.differential_domain_constraint = parts[1].strip()
 
         self._debug_print(f"DEBUG: _setup_hybrid_program: equations_str = '{equations_str}'")
         self._debug_print(f"DEBUG: _setup_hybrid_program: differential_domain_constraint = '{self.differential_domain_constraint}'")
 
+        return equations_str
+
+    def _parse_ode_equations(self, equations_str):
         equation_parts = [p.strip() for p in equations_str.split(',') if p.strip()]
         self._debug_print(f"DEBUG: _setup_hybrid_program: equation_parts (filtered) = {equation_parts}")
 
-        # Prepare sympy_locals for ODE parsing: symbols + symbolic functions
         ode_sympy_locals = {k: v for k, v in self.sympy_symbols.items()}
-        for func_name in self.user_defined_functions: # Iterate over names of user-defined functions
-            ode_sympy_locals[func_name] = sympy.Function(func_name) # Map to symbolic SymPy function
+        for func_name in self.user_defined_functions:
+            ode_sympy_locals[func_name] = sympy.Function(func_name)
 
         for eq_part in equation_parts:
             if "'" in eq_part and '=' in eq_part:
                 var_name_prime, expr = eq_part.split('=', 1)
                 var_name = var_name_prime.replace("'", "").strip()
                 expr = expr.strip()
-                # Use ode_sympy_locals for sympify of ODE expressions
                 self.differential_equations[var_name] = sympy.sympify(expr, locals=ode_sympy_locals)
                 self.differential_variables.append(var_name)
             else:
