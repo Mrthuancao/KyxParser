@@ -1,7 +1,10 @@
 import unittest
 import re
 import tempfile
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 import numpy as np
 import sympy
 from pathlib import Path
@@ -24,6 +27,62 @@ from ast_config import (
 
 
 class TestKeYmaeraParser(unittest.TestCase):
+
+    def test_z3_initial_state_buffer_retries_unknown_and_stops_on_unsat(self):
+        model_text = '''
+        Theorem "Z3 buffer retries"
+        Definitions
+            Real ep = 0.1;
+        End.
+        ProgramVariables
+            Real x;
+        End.
+        Problem
+            x = 0 -> [{x' = 0}] true
+        End.
+        '''
+        model = KeYmaeraParser(model_text).parse()
+        code = GymnasiumEnvironmentGenerator('Z3BufferRetries').generate_environment_code(model)
+        namespace = {'__name__': 'z3_buffer_retries_test'}
+        exec(compile(code, '<z3-buffer-retries>', 'exec'), namespace)
+        env = namespace['KeYmaeraGymEnv'](config_override={
+            'initial_state_buffer_config': {
+                'enabled': False,
+                'strategy': 'z3_diverse',
+                'capacity': 2,
+                'max_populate_attempts': 5,
+            },
+        })
+        self.addCleanup(env.close)
+        env.config['constants'] = [{'name': 'ep', 'value': '0.1'}]
+        env.current_state['preserved'] = 7.0
+        z3 = namespace['z3']
+        optimizer = MagicMock()
+        optimizer.check.side_effect = [z3.unknown, z3.sat, z3.unsat]
+        optimizer.model.return_value.evaluate.return_value = z3.RealVal('2')
+        stdout, stderr = StringIO(), StringIO()
+        with patch.object(z3, 'Optimize', return_value=optimizer):
+            with redirect_stdout(stdout), redirect_stderr(stderr):
+                env._populate_initial_state_buffer_diverse_z3()
+
+        self.assertEqual(len(env.initial_state_buffer), 1)
+        state = env.initial_state_buffer[0]
+        self.assertEqual((state['x'], state['t'], state['T']), (2.0, 0.0, 10.0))
+        self.assertEqual((state['ep'], state['preserved']), (0.1, 7.0))
+        self.assertEqual(optimizer.push.call_count, 3)
+        self.assertEqual(optimizer.pop.call_count, 3)
+        self.assertIn('Z3 UNKNOWN', stdout.getvalue())
+        self.assertIn('Z3 UNSAT', stdout.getvalue())
+        self.assertIn('filled to 1/2 after 3 attempts', stdout.getvalue())
+        self.assertIn('1/2 states | attempts 3/5', stderr.getvalue())
+
+        env.initial_state_buffer.clear()
+        env.config['problem']['initial_condition'] = 'x +'
+        output = StringIO()
+        with redirect_stdout(output):
+            env._populate_initial_state_buffer_diverse_z3()
+        self.assertIn('CRITICAL ERROR: Failed to convert initial condition to Z3', output.getvalue())
+        self.assertEqual(len(env.initial_state_buffer), 0)
 
     def test_expr_to_z3_translates_functions_and_reports_unsupported_expressions(self):
         model_text = '''
