@@ -986,42 +986,31 @@ class KeYmaeraGymEnv(gym.Env):
             self.current_state.clear()
             self.current_state.update(saved_state)
 
-    def _step_modal_simulation(self, action):
-        if not self.action_space.contains(action):
-            raise ValueError(f"Invalid modal simulation action: {action}")
+    def _execute_modal_step(self, action):
         original_state = copy.deepcopy(self.current_state)
         control_action = None
-        terminated = False
-        termination_reason = None
-        control_flow_info = None
+        control_status = None
         if self.control_flow_program_ast is not None:
             control_action = int(np.asarray(action).reshape(-1)[0])
             control_status = self._execute_control_flow(control_action)
             if control_status["terminated"]:
                 self.current_state.clear()
                 self.current_state.update(original_state)
-                terminated = True
-                termination_reason = f"control_flow:{control_status['info']}"
-                control_flow_info = control_status["info"]
-        if not terminated:
-            try:
-                executed = self._execute_simulation_program(self.simulation_step_ast)
-            except Exception:
-                self.current_state.clear()
-                self.current_state.update(original_state)
-                raise
-            if not executed:
-                self.current_state.clear()
-                self.current_state.update(original_state)
-                terminated = True
-                termination_reason = "no_enabled_hybrid_program_execution"
+                return control_action, control_status, f"control_flow:{control_status['info']}"
 
-        reward = sum(
-            float(self._evaluate_expression(term, self.current_state))
-            for term in self.config.get('simulation_reward_terms', [])
-        )
-        if control_flow_info is not None:
-            reward += float(control_status["reward_delta"])
+        try:
+            executed = self._execute_simulation_program(self.simulation_step_ast)
+        except Exception:
+            self.current_state.clear()
+            self.current_state.update(original_state)
+            raise
+        if not executed:
+            self.current_state.clear()
+            self.current_state.update(original_state)
+            return control_action, control_status, "no_enabled_hybrid_program_execution"
+        return control_action, control_status, None
+
+    def _apply_modal_annotations(self, terminated, termination_reason):
         truncated = False
         annotation_status = None
         for rule in self.config.get('simulation_predicate_rules', []):
@@ -1040,6 +1029,27 @@ class KeYmaeraGymEnv(gym.Env):
                 truncated = True
                 annotation_status = status if status != 'none' else annotation_status
                 termination_reason = f"annotation:{rule['kind']}_{action_key[3:]}"
+        return terminated, truncated, termination_reason, annotation_status
+
+    def _step_modal_simulation(self, action):
+        if not self.action_space.contains(action):
+            raise ValueError(f"Invalid modal simulation action: {action}")
+        control_action, control_status, termination_reason = self._execute_modal_step(action)
+        terminated = termination_reason is not None
+        control_flow_info = (
+            control_status["info"]
+            if control_status is not None and control_status["terminated"]
+            else None
+        )
+        reward = sum(
+            float(self._evaluate_expression(term, self.current_state))
+            for term in self.config.get('simulation_reward_terms', [])
+        )
+        if control_flow_info is not None:
+            reward += float(control_status["reward_delta"])
+        terminated, truncated, termination_reason, annotation_status = (
+            self._apply_modal_annotations(terminated, termination_reason)
+        )
 
         self.current_step_count += 1
         truncated = truncated or self.current_step_count >= self.max_episode_steps

@@ -24,6 +24,86 @@ from ast_config import (
 
 class TestKeYmaeraParser(unittest.TestCase):
 
+    def test_modal_step_restores_failed_program_and_applies_annotations(self):
+        model_text = '''
+        Theorem "modal step"
+        Definitions
+            Real ep = 0.1;
+        End.
+        ProgramVariables
+            Real ar;
+            Real x;
+        End.
+        Problem
+            ar = 0 & x = 0 -> [{x' = ar}] true
+        End.
+        '''
+        model = KeYmaeraParser(model_text).parse()
+        code = GymnasiumEnvironmentGenerator('ModalStep').generate_environment_code(model)
+        namespace = {'__name__': 'modal_step_test'}
+        exec(compile(code, '<modal-step>', 'exec'), namespace)
+        env = namespace['KeYmaeraGymEnv'](config_override={
+            'action_space_type': 'discrete',
+            'action_space_bounds': {'n': 1},
+        })
+        self.addCleanup(env.close)
+        env.current_state['x'] = 1.0
+        env.config['simulation_reward_terms'] = ['x']
+        env.simulation_step_ast = Sequence([
+            Assignment(VarRef('x'), Literal(5)),
+            Test(BooleanLiteral(False)),
+        ])
+        _, reward, terminated, truncated, info = env._step_modal_simulation(0)
+        self.assertEqual(reward, 1.0)
+        self.assertTrue(terminated)
+        self.assertFalse(truncated)
+        self.assertEqual(info['termination_reason'], 'no_enabled_hybrid_program_execution')
+        self.assertEqual(env.current_state['x'], 1.0)
+
+        env.simulation_step_ast = Sequence([
+            Assignment(VarRef('x'), Literal(5)),
+            VarRef('unexpanded'),
+        ])
+        with self.assertRaisesRegex(ValueError, 'Unexpanded hybrid-program reference'):
+            env._step_modal_simulation(0)
+        self.assertEqual(env.current_state['x'], 1.0)
+
+        env.simulation_step_ast = Assignment(VarRef('x'), Literal(2))
+        env.config['simulation_predicate_rules'] = [
+            {
+                'predicate': 'x == 2', 'kind': 'progress',
+                'on_success': 'terminate', 'on_failure': 'continue',
+                'success_status': 'success', 'failure_status': 'none',
+            },
+            {
+                'predicate': 'False', 'kind': 'safety',
+                'on_success': 'continue', 'on_failure': 'truncate',
+                'success_status': 'none', 'failure_status': 'none',
+            },
+        ]
+        _, reward, terminated, truncated, info = env._step_modal_simulation(0)
+        self.assertEqual(reward, 2.0)
+        self.assertTrue(terminated)
+        self.assertTrue(truncated)
+        self.assertEqual(info['status'], 'success')
+        self.assertEqual(info['termination_reason'], 'annotation:safety_failure')
+
+        def fail_control(_action):
+            env.current_state['x'] = 7.0
+            return {'terminated': True, 'reward_delta': -100.0, 'info': 'test_condition_failed'}
+
+        env.current_state['x'] = 1.0
+        env.config['simulation_predicate_rules'] = []
+        env.control_flow_program_ast = Test(BooleanLiteral(False))
+        env._execute_control_flow = fail_control
+        _, reward, terminated, truncated, info = env._step_modal_simulation(0)
+        self.assertEqual(reward, -99.0)
+        self.assertTrue(terminated)
+        self.assertFalse(truncated)
+        self.assertEqual(info['control_flow_info'], 'test_condition_failed')
+        self.assertEqual(info['control_action'], 0)
+        self.assertEqual(env.current_state['x'], 1.0)
+
     def test_simulation_choices_probe_branches_without_leaking_state(self):
         model_text = '''
         Theorem "simulation choices"
