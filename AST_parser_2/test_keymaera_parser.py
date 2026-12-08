@@ -24,6 +24,39 @@ from ast_config import (
 
 class TestKeYmaeraParser(unittest.TestCase):
 
+    def test_ode_system_uses_solver_state_and_time_without_mutating_current_state(self):
+        model_text = '''
+        Theorem "ODE derivatives"
+        Definitions
+            Real ep = 0.1;
+        End.
+        ProgramVariables
+            Real ar;
+            Real x;
+            Real t;
+        End.
+        Problem
+            ar = 0 & x = 0 & t = 0 -> [{x' = ar, t' = 1}] true
+        End.
+        '''
+        model = KeYmaeraParser(model_text).parse()
+        code = GymnasiumEnvironmentGenerator('OdeDerivatives').generate_environment_code(model)
+        namespace = {'__name__': 'ode_derivatives_test'}
+        exec(compile(code, '<ode-derivatives>', 'exec'), namespace)
+        env = namespace['KeYmaeraGymEnv']()
+        self.addCleanup(env.close)
+        env.current_state.update({'x': 10.0, 't': 9.0, 'ar': 4.0})
+        env.differential_variables = ['x', 't']
+        x, t, ar = (env.sympy_symbols[name] for name in ('x', 't', 'ar'))
+        env.user_defined_functions['double'] = lambda value: value * 2
+        env.differential_equations = {
+            'x': x + t + ar + sympy.Function('double')(x),
+            't': sympy.Integer(1),
+        }
+        state_before = dict(env.current_state)
+        self.assertEqual(env._get_ode_system(0.25, [2.0, 3.0]), [10.25, 1.0])
+        self.assertEqual(env.current_state, state_before)
+
     def test_modal_step_restores_failed_program_and_applies_annotations(self):
         model_text = '''
         Theorem "modal step"

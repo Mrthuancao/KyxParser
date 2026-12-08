@@ -1081,50 +1081,22 @@ class KeYmaeraGymEnv(gym.Env):
         return observation, reward, terminated, truncated, info
 
     def _get_ode_system(self, t_ode, y):
-        # Map y (from solver) back to named variables
-        state_map = {var: y[i] for i, var in enumerate(self.differential_variables)}
-        
-        # Update current_state for evaluation context, but only for ODE variables
-        # The full current_state is updated after the ODE step
         temp_state = copy.copy(self.current_state)
-        temp_state.update(state_map)
-        
-        # Add current ODE solver time 't_ode' to context for ODEs that depend on it
-        # This 't_ode' corresponds to the dL variable 't' (time elapsed in current control step)
-        temp_state['t'] = t_ode 
-
-        # Helper function to evaluate symbolic function calls within a SymPy expression
-        # This is necessary because user-defined functions are Python callables, not SymPy's built-in functions.
-        def evaluate_sympy_function_calls_for_ode(sympy_expr_node, current_subs):
-            if isinstance(sympy_expr_node, sympy.Function) and str(sympy_expr_node.func) in self.user_defined_functions:
-                func_name = str(sympy_expr_node.func)
-                evaluated_args = [evaluate_sympy_function_calls_for_ode(arg, current_subs) for arg in sympy_expr_node.args]
-                # self.user_defined_functions stores the bound methods, so no need to pass 'self' explicitly.
-                return self.user_defined_functions[func_name](*evaluated_args) 
-            
-            # Recursively apply to arguments of other SymPy expressions
-            if hasattr(sympy_expr_node, 'args'): # Check if it's a SymPy expression with arguments
-                # Create a new expression with evaluated arguments
-                return sympy_expr_node.func(*[evaluate_sympy_function_calls_for_ode(arg, current_subs) for arg in sympy_expr_node.args])
-            
-            # If it's a simple symbol or literal, substitute its value
-            return sympy_expr_node.subs(current_subs)
-
-        # Evaluate differential equations
-        derivs = []
-        for var_name in self.differential_variables:
-            expr = self.differential_equations[var_name] # This is already a SymPy expression
-            
-            # Create a substitution dictionary from temp_state and sympy_symbols
-            subs_dict = {self.sympy_symbols[k]: v for k, v in temp_state.items() if k in self.sympy_symbols}
-            
-            # Evaluate the ODE expression, handling symbolic function calls
-            evaluated_ode_expr = self._evaluate_sympy_function_calls(expr, subs_dict)
-            
-            # The result should now be a numerical value or a simple SymPy expression
-            # that can be converted to float.
-            derivs.append(float(evaluated_ode_expr))
-        return derivs
+        temp_state.update({
+            var: y[i] for i, var in enumerate(self.differential_variables)
+        })
+        temp_state['t'] = t_ode
+        substitutions = {
+            self.sympy_symbols[name]: value
+            for name, value in temp_state.items()
+            if name in self.sympy_symbols
+        }
+        return [
+            float(self._evaluate_sympy_function_calls(
+                self.differential_equations[var_name], substitutions
+            ))
+            for var_name in self.differential_variables
+        ]
 
     def _run_continuous_dynamics(self, action_to_apply):
         self.last_dynamics_failure_reason = None
