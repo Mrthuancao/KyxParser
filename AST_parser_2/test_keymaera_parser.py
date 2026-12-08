@@ -448,6 +448,123 @@ class TestKeYmaeraParser(unittest.TestCase):
         self.assertEqual(discrete_env.action_variable_names, [])
         self.assertEqual(discrete_env.observation_space.shape, (2,))
 
+    def test_step_preserves_dynamics_reward_and_termination_precedence(self):
+        model_text = '''
+        Theorem "step outcomes"
+        Definitions
+            Real ep = 0.1;
+        End.
+        ProgramVariables
+            Real ar;
+            Real x;
+        End.
+        Problem
+            ar = 0 & x = 0 -> [{x' = ar}] true
+        End.
+        '''
+        model = KeYmaeraParser(model_text).parse()
+        code = GymnasiumEnvironmentGenerator('StepOutcomes').generate_environment_code(model)
+        namespace = {'__name__': 'step_outcomes_test'}
+        exec(compile(code, '<step-outcomes>', 'exec'), namespace)
+        env = namespace['KeYmaeraGymEnv'](config_override={
+            'action_space_bounds': {'ar': {'min': '-1', 'max': '1'}},
+            'max_episode_steps': 1,
+        })
+        self.addCleanup(env.close)
+        env.config['reward_function_body'] = '7.0'
+        action = np.array([0.5], dtype=np.float32)
+
+        cases = (
+            (True, '1 / 0', 'False', ['False'], -93.0, True, 'ode_solver_failure'),
+            (False, 'True', 'False', ['1 / 0'], 7.0, True, 'model_safety_postcondition_violation'),
+            (False, 'True', 'True', ['False'], 7.0, True, 'model_loop_invariant_violation'),
+            (False, 'True', 'True', ['True'], 7.0, True, 'model_termination_condition'),
+            (False, 'False', '1 / 0', ['False'], 7.0, False, 'time_limit_truncation'),
+        )
+        for failed, termination, goal, invariants, expected_reward, expected_terminated, reason in cases:
+            with self.subTest(reason=reason):
+                env.current_step_count = 0
+                env.current_state['T'] = 4.0
+                env.config['termination_condition_body'] = termination
+                env.config['problem']['goal'] = goal
+                env.config['problem']['loop_invariants'] = invariants
+                received_actions = []
+
+                def run_dynamics(received_action):
+                    received_actions.append(received_action)
+                    env.last_dynamics_failure_reason = 'ode_solver_failure' if failed else None
+                    return failed
+
+                env._run_continuous_dynamics = run_dynamics
+                _, reward, terminated, truncated, info = env.step(action)
+                self.assertIs(received_actions[0], action)
+                self.assertEqual(reward, expected_reward)
+                self.assertEqual(terminated, expected_terminated)
+                self.assertTrue(truncated)
+                self.assertEqual(info['termination_reason'], reason)
+                self.assertEqual(info['ode_failure_reason'], 'ode_solver_failure' if failed else None)
+                self.assertEqual(env.current_step_count, 1)
+                self.assertEqual(env.global_time_remaining, 4.0)
+
+    def test_step_handles_failed_and_repaired_controller_actions(self):
+        model_text = '''
+        Theorem "step control"
+        Definitions
+            HP controlFunc ::= {{?x > 0; y := 1;} ++ {y := -1;}};
+        End.
+        ProgramVariables
+            Real x;
+            Real y;
+        End.
+        Problem
+            x = 0 & y = 0 -> [{x' = 0}] true
+        End.
+        '''
+        model = KeYmaeraParser(model_text).parse()
+        code = GymnasiumEnvironmentGenerator('StepControl').generate_environment_code(model)
+        namespace = {'__name__': 'step_control_test'}
+        exec(compile(code, '<step-control>', 'exec'), namespace)
+        env = namespace['KeYmaeraGymEnv']()
+        self.addCleanup(env.close)
+        env.current_state.update({'x': 0.0, 'y': 0.0})
+        env.config['reward_function_body'] = '7.0'
+        env.config['termination_condition_body'] = 'False'
+        dynamics_calls = []
+
+        def run_dynamics(action):
+            dynamics_calls.append(action)
+            env.last_dynamics_failure_reason = None
+            return False
+
+        env._run_continuous_dynamics = run_dynamics
+        env.config['invalid_action_mode'] = 'penalize'
+        _, reward, terminated, truncated, info = env.step(0)
+        self.assertEqual((reward, terminated, truncated), (-100.0, True, False))
+        self.assertEqual(info['termination_reason'], 'control_flow:test_condition_failed')
+        self.assertEqual(info['control_flow_info'], 'test_condition_failed')
+        self.assertEqual(env.current_step_count, 0)
+        self.assertEqual(dynamics_calls, [])
+
+        env.config['invalid_action_mode'] = 'repair'
+        env.config['repair_penalty'] = -5.0
+        _, reward, terminated, truncated, info = env.step(0)
+        self.assertEqual((reward, terminated, truncated), (2.0, False, False))
+        self.assertEqual((info['attempted_action'], info['control_action']), (0, 1))
+        self.assertTrue(info['action_repaired'])
+        self.assertEqual(env.current_state['y'], -1.0)
+        self.assertEqual(dynamics_calls, [[]])
+        self.assertEqual(env.current_step_count, 1)
+
+        _, reward, terminated, truncated, info = env.step(9)
+        self.assertEqual((reward, terminated, truncated), (-100.0, True, False))
+        self.assertEqual(info['termination_reason'], 'control_flow:invalid_control_choice')
+        self.assertFalse(info['action_repaired'])
+        self.assertEqual(env.current_step_count, 1)
+
+        env.config['invalid_action_mode'] = 'bogus'
+        with self.assertRaisesRegex(ValueError, 'Unsupported invalid_action_mode'):
+            env.step(0)
+
     def test_bare_constant_declarations_are_not_generated_as_recursive_functions(self):
         model_text = '''
         Definitions

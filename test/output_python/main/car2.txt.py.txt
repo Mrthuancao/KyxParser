@@ -1448,103 +1448,106 @@ class KeYmaeraGymEnv(gym.Env):
             return {"terminated": True, "reward_delta": -100.0, "info": "unsupported_hp_node_type"}
 
 
-    def step(self, action):
-        if self.simulation_mode:
-            return self._step_modal_simulation(action)
-
-        terminated = False
-        truncated = False
-        reward = 0.0 # Initialize reward
-        termination_reason = None
-        control_action = None
+    def _prepare_controller_action(self, action):
+        action_values = np.asarray(action).reshape(-1)
+        control_action = int(action_values[0])
         attempted_action = None
         action_repaired = False
+        reward_delta = 0.0
+        invalid_mode = self.config.get('invalid_action_mode', 'mask')
+        if invalid_mode not in ('mask', 'penalize', 'repair'):
+            raise ValueError(f"Unsupported invalid_action_mode: {invalid_mode}")
+        if invalid_mode == 'repair':
+            legal = self.action_masks()
+            in_range = 0 <= control_action < len(legal)
+            if in_range and not legal[control_action] and legal.any() and not legal.all():
+                attempted_action = control_action
+                control_action = int(np.flatnonzero(legal)[0])
+                action = control_action
+                action_repaired = True
+                reward_delta += self.config.get('repair_penalty', 0.0)
+        return action, control_action, attempted_action, action_repaired, reward_delta
 
-        # Execute discrete control flow based on agent's action
-        if self.control_flow_program_ast:
-            action_values = np.asarray(action).reshape(-1)
-            control_action = int(action_values[0])
-            invalid_mode = self.config.get('invalid_action_mode', 'mask')
-            if invalid_mode not in ('mask', 'penalize', 'repair'):
-                raise ValueError(f"Unsupported invalid_action_mode: {invalid_mode}")
-            if invalid_mode == 'repair':
-                legal = self.action_masks()
-                in_range = 0 <= control_action < len(legal)
-                if in_range and not legal[control_action] and legal.any() and not legal.all():
-                    attempted_action = control_action
-                    control_action = int(np.flatnonzero(legal)[0])
-                    action = control_action
-                    action_repaired = True
-                    reward += self.config.get('repair_penalty', 0.0)
-            # 'mask' relies on a mask-aware algorithm; an illegal action that still arrives is penalized.
-            control_flow_status = self._execute_control_flow(action)
-            terminated = control_flow_status["terminated"]
-            reward += control_flow_status["reward_delta"]
-            if terminated:
-                termination_reason = f"control_flow:{control_flow_status['info']}"
-                self._debug_print(f"DEBUG: step method: Terminated by control flow: {control_flow_status['info']}")
-                observation = self._get_observation()
-                info = self._get_info()
-                info["control_flow_info"] = control_flow_status["info"]
-                info["control_action"] = control_action
-                info["attempted_action"] = attempted_action
-                info["action_repaired"] = action_repaired
-                info["termination_reason"] = termination_reason
-                if self.render_mode == "human":
-                    self._render_frame()
-                return observation, reward, terminated, truncated, info
-        else:
-            # If no controlFunc, then the action is directly applied to continuous variables
-            # This path is for environments without a controlFunc or where it's ignored
-            # and action is directly continuous values for ODE variables.
-            if self.action_space_type == 'continuous':
-                action_to_apply = action
-            else:
-                # This case should ideally not be reached if action_space_type is discrete
-                # but control_flow_program_ast is None.
-                # If it is reached, it means a discrete action was given without a controlFunc to interpret it.
-                self._debug_print(f"WARNING: Discrete action received but no controlFunc to interpret it. Action: {action}")
-                action_to_apply = [] # No direct action for ODEs
-        
-        # Run continuous dynamics (ODE integration)
-        # If controlFunc was active, it would have set the control variables in self.current_state.
-        # So, _run_continuous_dynamics will pick them up. action_to_apply will be empty in this case.
-        solver_failed = self._run_continuous_dynamics(action if self.action_space_type == 'continuous' else [])
-        self._debug_print(f"DEBUG: step method: solver_failed = {solver_failed}")
+    def _control_flow_failure_step(self, status, reward, control_action, attempted_action, action_repaired):
+        self._debug_print(f"DEBUG: step method: Terminated by control flow: {status['info']}")
+        observation = self._get_observation()
+        info = self._get_info()
+        info["control_flow_info"] = status["info"]
+        info["control_action"] = control_action
+        info["attempted_action"] = attempted_action
+        info["action_repaired"] = action_repaired
+        info["termination_reason"] = f"control_flow:{status['info']}"
+        if self.render_mode == "human":
+            self._render_frame()
+        return observation, reward, status["terminated"], False, info
+
+    def _model_termination_reason(self):
+        if not self._evaluate_expression(
+            self.config.get('problem', {}).get('goal', 'True'),
+            self.current_state
+        ):
+            return "model_safety_postcondition_violation"
+        if any(
+            not self._evaluate_expression(invariant, self.current_state)
+            for invariant in self.config.get('problem', {}).get('loop_invariants', [])
+        ):
+            return "model_loop_invariant_violation"
+        return "model_termination_condition"
+
+    def _evaluate_step_outcome(self, solver_failed, reward):
+        terminated = False
+        termination_reason = None
         if solver_failed:
-            terminated = True # Terminate if ODE solver fails or domain constraint violated
+            terminated = True
             termination_reason = self.last_dynamics_failure_reason or "ode_failure"
-            reward += self.config.get('ode_failure_penalty', -100.0) # Penalty for ODE failure (configurable)
+            reward += self.config.get('ode_failure_penalty', -100.0)
 
-        # Evaluate reward (from problem definition)
         reward_expr = self.config.get('reward_function_body', '0.0')
         self._debug_print(f"DEBUG: step method: reward_expr before evaluation: '{reward_expr}' (type: {type(reward_expr)})")
-        reward += self._evaluate_expression(reward_expr, self.current_state) # Add to existing reward
+        reward += self._evaluate_expression(reward_expr, self.current_state)
 
-        # Evaluate termination condition (from problem definition)
         termination_expr = self.config.get('termination_condition_body', 'False')
         self._debug_print(f"DEBUG: step method: termination_expr for evaluation: '{termination_expr}'")
-        if not terminated: # Only evaluate if not already terminated by solver failure or control flow
+        if not terminated:
             evaluated_termination_cond = self._evaluate_expression(termination_expr, self.current_state)
             self._debug_print(f"DEBUG: step method: evaluated_termination_cond = {evaluated_termination_cond}")
             terminated = bool(evaluated_termination_cond)
             if terminated:
-                if not self._evaluate_expression(
-                    self.config.get('problem', {}).get('goal', 'True'),
-                    self.current_state
-                ):
-                    termination_reason = "model_safety_postcondition_violation"
-                elif any(
-                    not self._evaluate_expression(invariant, self.current_state)
-                    for invariant in self.config.get('problem', {}).get('loop_invariants', [])
-                ):
-                    termination_reason = "model_loop_invariant_violation"
-                else:
-                    termination_reason = "model_termination_condition"
+                termination_reason = self._model_termination_reason()
         self._debug_print(f"DEBUG: step method: final terminated status = {terminated}")
+        return reward, terminated, termination_reason
+
+    def step(self, action):
+        if self.simulation_mode:
+            return self._step_modal_simulation(action)
+
+        reward = 0.0
+        control_action = None
+        attempted_action = None
+        action_repaired = False
+
+        if self.control_flow_program_ast:
+            action, control_action, attempted_action, action_repaired, repair_penalty = (
+                self._prepare_controller_action(action)
+            )
+            reward += repair_penalty
+            # 'mask' relies on a mask-aware algorithm; an illegal action that still arrives is penalized.
+            status = self._execute_control_flow(action)
+            reward += status["reward_delta"]
+            if status["terminated"]:
+                return self._control_flow_failure_step(
+                    status, reward, control_action, attempted_action, action_repaired
+                )
+        elif self.action_space_type != 'continuous':
+            self._debug_print(f"WARNING: Discrete action received but no controlFunc to interpret it. Action: {action}")
+
+        solver_failed = self._run_continuous_dynamics(action if self.action_space_type == 'continuous' else [])
+        self._debug_print(f"DEBUG: step method: solver_failed = {solver_failed}")
+        reward, terminated, termination_reason = self._evaluate_step_outcome(solver_failed, reward)
 
         # Check for truncation (max steps or global time)
         self.current_step_count += 1
+        truncated = False
         if self.current_step_count >= self.max_episode_steps:
             truncated = True
             if not terminated:
