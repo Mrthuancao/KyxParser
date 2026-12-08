@@ -28,6 +28,68 @@ from ast_config import (
 
 class TestKeYmaeraParser(unittest.TestCase):
 
+    def test_reset_handles_generated_buffered_and_fallback_states(self):
+        model_text = '''
+        Theorem "reset state"
+        Definitions
+            Real ep = 0.1;
+        End.
+        ProgramVariables
+            Real x;
+            Real y;
+        End.
+        Problem
+            x = 0 & y = 0 -> [{x' = 0}] true
+        End.
+        '''
+        model = KeYmaeraParser(model_text).parse()
+        code = GymnasiumEnvironmentGenerator('ResetStates').generate_environment_code(model)
+        namespace = {'__name__': 'reset_states_test'}
+        exec(compile(code, '<reset-states>', 'exec'), namespace)
+        env = namespace['KeYmaeraGymEnv'](config_override={
+            'initial_state_buffer_config': {
+                'enabled': True,
+                'populate_on_init': False,
+                'capacity': 3,
+            },
+        })
+        self.addCleanup(env.close)
+        env._generate_valid_initial_state = MagicMock(return_value={
+            'x': 2.0, 'y': 3.0, 't': 0.0, 'T': 8.0,
+        })
+        env.current_step_count = 5
+        env.simulation_elapsed_time = 3.0
+        env.time_step = 9.0
+        observation, info = env.reset(seed=17)
+        self.assertEqual((env.current_step_count, env.simulation_elapsed_time), (0, 0.0))
+        self.assertEqual(env.time_step, 0.1)
+        self.assertEqual(env.global_time_remaining, 8.0)
+        self.assertEqual(info['state']['x'], 2.0)
+        np.testing.assert_array_equal(observation, env._get_observation())
+        self.assertEqual(len(env.initial_state_buffer), 1)
+
+        env.current_state['x'] = 99.0
+        env.initial_state_buffer[0]['ep'] = 0.3
+        env.config['constants'] = [{'name': 'ep', 'value': '0.5'}]
+        _, info = env.reset(seed=17)
+        self.assertEqual(info['state']['x'], 2.0)
+        self.assertEqual(env.time_step, 0.3)
+        self.assertEqual(env.global_time_remaining, 8.0)
+        self.assertEqual(len(env.initial_state_buffer), 0)
+        env._generate_valid_initial_state.assert_called_once_with()
+
+        env.config['constants'].append({'name': 'x', 'value': '7.0'})
+        env._generate_valid_initial_state.side_effect = RuntimeError('sampling failed')
+        output = StringIO()
+        with redirect_stdout(output):
+            _, info = env.reset(seed=17)
+        self.assertIn('sampling failed', output.getvalue())
+        self.assertEqual((info['state']['x'], info['state']['y']), (7.0, 0.0))
+        self.assertEqual((info['state']['t'], info['state']['T']), (0.0, 10.0))
+        self.assertEqual(env.time_step, 0.5)
+        self.assertEqual(env.global_time_remaining, 10.0)
+        self.assertEqual(len(env.initial_state_buffer), 0)
+
     def test_z3_initial_state_buffer_retries_unknown_and_stops_on_unsat(self):
         model_text = '''
         Theorem "Z3 buffer retries"

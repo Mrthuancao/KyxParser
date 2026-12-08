@@ -80,19 +80,7 @@ class KeYmaeraGymEnv(gym.Env):
         self._setup_constants()
         self._setup_functions() 
 
-        ep_value = None
-        # Check if 'ep' is a constant
-        ep_const_config = next((c for c in self.config['constants'] if c['name'] == 'ep'), None)
-        if ep_const_config:
-            # If it's a constant, its value is already in self.current_state from _setup_constants
-            ep_value = self.current_state['ep'] 
-        else: # Check if 'ep' is a function without arguments
-            ep_func_config = next((f for f in self.config['function_definitions'] if f['name'] == 'ep' and not f['args']), None)
-            if ep_func_config:
-                ep_value = self.user_defined_functions['ep']() # Call the generated _ep_impl method
-
-        if ep_value is not None:
-            self.time_step = ep_value
+        self._update_time_step_from_ep()
 
         self.control_flow_program_ast: Optional[HybridProgram] = None
         if self.config.get('control_flow_program_ast_json'):
@@ -610,6 +598,18 @@ class KeYmaeraGymEnv(gym.Env):
 
         self.user_defined_functions['ensure'] = self._ensure_impl
 
+
+    def _update_time_step_from_ep(self):
+        ep_value = None
+        ep_const_config = next((c for c in self.config['constants'] if c['name'] == 'ep'), None)
+        if ep_const_config:
+            ep_value = self.current_state['ep']
+        else:
+            ep_func_config = next((f for f in self.config['function_definitions'] if f['name'] == 'ep' and not f['args']), None)
+            if ep_func_config:
+                ep_value = self.user_defined_functions['ep']()
+        if ep_value is not None:
+            self.time_step = ep_value
 
 
     def _setup_hybrid_program(self):
@@ -1997,60 +1997,38 @@ class KeYmaeraGymEnv(gym.Env):
         if len(self.initial_state_buffer) < capacity:
             print(f"Warning: Initial state buffer could only be filled to {len(self.initial_state_buffer)}/{capacity} after {attempts_made} attempts.")
 
+    def _initialize_reset_state(self):
+        isb_enabled = self.initial_state_buffer_config.get('enabled', False)
+        if isb_enabled and len(self.initial_state_buffer) > 0:
+            self.current_state = self.initial_state_buffer.popleft()
+            self._debug_print(f"DEBUG: Resetting from initial state buffer. Buffer size: {len(self.initial_state_buffer)}")
+            return
+
+        try:
+            new_state_update = self._generate_valid_initial_state()
+            self.current_state.update(new_state_update)
+            self._debug_print(f"DEBUG: Generated new initial state.")
+            if isb_enabled:
+                self.initial_state_buffer.append(copy.deepcopy(self.current_state))
+                self._debug_print(f"DEBUG: Added newly generated state to buffer. Buffer size: {len(self.initial_state_buffer)}")
+        except RuntimeError as e:
+            print(f"Error during reset: {e}. Using default initial state (all zeros for variables).")
+            for var_config in self.config['variables']:
+                var_name = var_config['name']
+                if var_name not in self.current_state:
+                    self.current_state[var_name] = 0.0
+            self.current_state['t'] = 0.0
+            self.current_state['T'] = 10.0
+
     def reset(self, seed=None, options=None):
         super().reset(seed=seed)
         self.current_step_count = 0
         self.simulation_elapsed_time = 0.0
         self.current_state = OrderedDict()
-
-        # Re-apply constants (already done in __init__, but good to ensure for reset)
         self._setup_constants()
-
-        # Ensure functions are set up for _evaluate_expression calls during reset
         self._setup_functions()
-
-        isb_enabled = self.initial_state_buffer_config.get('enabled', False)
-        
-        if isb_enabled and len(self.initial_state_buffer) > 0:
-            # Use a state from the buffer
-            self.current_state = self.initial_state_buffer.popleft()
-            self._debug_print(f"DEBUG: Resetting from initial state buffer. Buffer size: {len(self.initial_state_buffer)}")
-        else:
-            # Generate a new initial state
-            try:
-                # This will return a dict of sampled variables, 't', and 'T'
-                new_state_update = self._generate_valid_initial_state()
-                self.current_state.update(new_state_update) # Merge sampled vars, t, T into current_state (which has constants)
-                self._debug_print(f"DEBUG: Generated new initial state.")
-
-                # If ISB is enabled, add this newly generated state to the buffer
-                if isb_enabled:
-                    # Store the full current_state
-                    self.initial_state_buffer.append(copy.deepcopy(self.current_state))
-                    self._debug_print(f"DEBUG: Added newly generated state to buffer. Buffer size: {len(self.initial_state_buffer)}")
-
-            except RuntimeError as e:
-                print(f"Error during reset: {e}. Using default initial state (all zeros for variables).")
-                # Fallback: if generation fails, initialize variables to 0.0
-                for var_config in self.config['variables']:
-                    var_name = var_config['name']
-                    if var_name not in self.current_state: # Don't overwrite constants
-                        self.current_state[var_name] = 0.0
-                self.current_state['t'] = 0.0
-                self.current_state['T'] = 10.0 # Default if not set
-
-        # Ensure 'ep' (time_step) is correctly set from constants if available
-        ep_value = None
-        ep_const_config = next((c for c in self.config['constants'] if c['name'] == 'ep'), None)
-        if ep_const_config:
-            ep_value = self.current_state['ep'] # Value already evaluated and stored in current_state
-        else: # Check if 'ep' is a function without arguments
-            ep_func_config = next((f for f in self.config['function_definitions'] if f['name'] == 'ep' and not f['args']), None)
-            if ep_func_config:
-                ep_value = self.user_defined_functions['ep']() # Call the generated _ep_impl method
-
-        if ep_value is not None:
-            self.time_step = ep_value
+        self._initialize_reset_state()
+        self._update_time_step_from_ep()
 
         if self.simulation_mode:
             self._reset_modal_simulation_state()
