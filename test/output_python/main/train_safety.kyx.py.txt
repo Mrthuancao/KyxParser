@@ -1267,7 +1267,7 @@ class KeYmaeraGymEnv(gym.Env):
             for index, path in enumerate(self.control_choice_paths):
                 self.current_state.clear()
                 self.current_state.update(saved_state)
-                result = self._execute_hp_node(self.control_flow_program_ast, path, [0])
+                result = self._execute_controller_node(self.control_flow_program_ast, path, [0])
                 mask[index] = not result["terminated"]
         finally:
             self.current_state.clear()
@@ -1312,14 +1312,72 @@ class KeYmaeraGymEnv(gym.Env):
 
         self._debug_print(f"DEBUG: Executing complete control path {path_index}.")
         cursor = [0]
-        return self._execute_hp_node(
+        return self._execute_controller_node(
             self.control_flow_program_ast,
             self.control_choice_paths[path_index],
             cursor,
         )
 
-    # TODO: Change the function name to _execute_controller_node because it specifically executes the controller's hybrid program node
-    def _execute_hp_node(
+    def _execute_controller_sequence(self, program, choice_path, choice_cursor):
+        status = {"terminated": False, "reward_delta": 0.0, "info": ""}
+        for child in program.programs:
+            sub_status = self._execute_controller_node(child, choice_path, choice_cursor)
+            status["terminated"] = status["terminated"] or sub_status["terminated"]
+            status["reward_delta"] += sub_status["reward_delta"]
+            if status["terminated"]:
+                status["info"] = sub_status["info"] or "sequence_terminated"
+                break
+        return status
+
+    def _execute_controller_choice(self, program, choice_path, choice_cursor):
+        if choice_cursor[0] >= len(choice_path):
+            return {
+                "terminated": True,
+                "reward_delta": -100.0,
+                "info": "invalid_control_choice_path",
+            }
+        branch = program.left if choice_path[choice_cursor[0]] == 0 else program.right
+        choice_cursor[0] += 1
+        return self._execute_controller_node(branch, choice_path, choice_cursor)
+
+    def _execute_controller_test(self, program):
+        test_handler = getattr(self, '_controller_test_handler', None)
+        if test_handler is None:
+            condition_met = self._evaluate_expression(program.condition, self.current_state)
+        else:
+            test_override = test_handler(program.condition)
+            condition_met = (
+                bool(test_override)
+                if test_override is not None
+                else self._evaluate_expression(program.condition, self.current_state)
+            )
+        if not condition_met:
+            self._debug_print(f"DEBUG: Test condition '{program.condition._repr_indented(0)}' failed. Terminating.")
+            return {"terminated": True, "reward_delta": -100.0, "info": "test_condition_failed"}
+        return {"terminated": False, "reward_delta": 0.0, "info": ""}
+
+    def _execute_controller_assignment(self, program):
+        status = {"terminated": False, "reward_delta": 0.0, "info": ""}
+        var_name = program.var.name
+        if isinstance(program, NondetAssignment):
+            handler = getattr(self, '_nondeterministic_assignment_handler', None)
+            if handler is not None:
+                self.current_state[var_name] = float(handler(var_name))
+                return status
+            self._debug_print(f"ERROR: Nondeterministic assignment '{var_name} := *' not yet fully supported. Defaulting to 0.0.")
+            self.current_state[var_name] = 0.0
+            status["info"] = "nondet_assignment_defaulted"
+            return status
+
+        expr_value = self._evaluate_expression(program.expr, self.current_state)
+        handler = getattr(self, '_assignment_handler', None)
+        if handler is not None:
+            expr_value = handler(var_name, expr_value)
+        self.current_state[var_name] = expr_value
+        self._debug_print(f"DEBUG: Assignment: {var_name} := {expr_value}")
+        return status
+
+    def _execute_controller_node(
         self,
         hp_node: HybridProgram,
         choice_path=(),
@@ -1329,81 +1387,29 @@ class KeYmaeraGymEnv(gym.Env):
         Recursively executes a hybrid program node.
         Returns execution status, potentially modifying self.current_state.
         """
-        status = {"terminated": False, "reward_delta": 0.0, "info": ""}
         if choice_cursor is None:
             choice_cursor = [0]
 
         if isinstance(hp_node, HPBlock):
-            # Execute the program inside the block
-            return self._execute_hp_node(hp_node.program, choice_path, choice_cursor)
+            return self._execute_controller_node(hp_node.program, choice_path, choice_cursor)
         
         elif isinstance(hp_node, Sequence):
-            for program in hp_node.programs:
-                sub_status = self._execute_hp_node(program, choice_path, choice_cursor)
-                status["terminated"] = status["terminated"] or sub_status["terminated"]
-                status["reward_delta"] += sub_status["reward_delta"]
-                if status["terminated"]: # If any part of sequence terminates, the whole sequence terminates
-                    status["info"] = sub_status["info"] or "sequence_terminated"
-                    break
-            return status
+            return self._execute_controller_sequence(hp_node, choice_path, choice_cursor)
 
         elif isinstance(hp_node, Choice):
-            if choice_cursor[0] >= len(choice_path):
-                status.update(
-                    terminated=True,
-                    reward_delta=-100.0,
-                    info="invalid_control_choice_path",
-                )
-                return status
-            branch = hp_node.left if choice_path[choice_cursor[0]] == 0 else hp_node.right
-            choice_cursor[0] += 1
-            return self._execute_hp_node(branch, choice_path, choice_cursor)
+            return self._execute_controller_choice(hp_node, choice_path, choice_cursor)
         
         elif isinstance(hp_node, Test):
-            test_handler = getattr(self, '_controller_test_handler', None)
-            if test_handler is None:
-                condition_met = self._evaluate_expression(hp_node.condition, self.current_state)
-            else:
-                test_override = test_handler(hp_node.condition)
-                condition_met = (
-                    bool(test_override)
-                    if test_override is not None
-                    else self._evaluate_expression(hp_node.condition, self.current_state)
-                )
-            if not condition_met:
-                self._debug_print(f"DEBUG: Test condition '{hp_node.condition._repr_indented(0)}' failed. Terminating.")
-                status["terminated"] = True
-                status["reward_delta"] = -100.0 # Penalty for failing a test
-                status["info"] = "test_condition_failed"
-            return status
+            return self._execute_controller_test(hp_node)
 
-        elif isinstance(hp_node, Assignment):
-            var_name = hp_node.var.name
-            expr_value = self._evaluate_expression(hp_node.expr, self.current_state)
-            handler = getattr(self, '_assignment_handler', None)
-            if handler is not None:
-                expr_value = handler(var_name, expr_value)
-            self.current_state[var_name] = expr_value
-            self._debug_print(f"DEBUG: Assignment: {var_name} := {expr_value}")
-            return status
-
-        elif isinstance(hp_node, NondetAssignment):
-            handler = getattr(self, '_nondeterministic_assignment_handler', None)
-            if handler is not None:
-                self.current_state[hp_node.var.name] = float(handler(hp_node.var.name))
-                return status
-            # This is more complex. For now, we'll raise an error or apply a default.
-            # A proper implementation would sample from the allowed range.
-            self._debug_print(f"ERROR: Nondeterministic assignment '{hp_node.var.name} := *' not yet fully supported. Defaulting to 0.0.")
-            self.current_state[hp_node.var.name] = 0.0 # Default fallback
-            status["info"] = "nondet_assignment_defaulted"
-            return status
+        elif isinstance(hp_node, (Assignment, NondetAssignment)):
+            return self._execute_controller_assignment(hp_node)
 
         elif isinstance(hp_node, Iteration):
             self._debug_print("WARNING: Iteration node encountered in controlFunc. Iterations are typically handled by the RL loop, not directly executed here.")
             # If an iteration is part of controlFunc, it implies the agent decides to loop.
             # This is usually a higher-level concept. For now, treat as a single execution.
-            return self._execute_hp_node(hp_node.program, choice_path, choice_cursor)
+            return self._execute_controller_node(hp_node.program, choice_path, choice_cursor)
 
         elif isinstance(hp_node, VarRef):
             # If the HP is just a reference to another HPDef, resolve and execute it.
@@ -1412,25 +1418,16 @@ class KeYmaeraGymEnv(gym.Env):
             # For simplicity, we'll assume the generator only passes the 'controlFunc' AST directly.
             # If other HP references are expected in controlFunc, the environment needs a way to resolve them.
             self._debug_print(f"ERROR: HP VarRef '{hp_node.name}' encountered in control flow. Direct HP references within controlFunc are not yet supported for recursive execution.")
-            status["terminated"] = True
-            status["reward_delta"] = -100.0
-            status["info"] = "unsupported_hp_varref_in_control_flow"
-            return status
+            return {"terminated": True, "reward_delta": -100.0, "info": "unsupported_hp_varref_in_control_flow"}
         
         elif isinstance(hp_node, ODE):
             self._debug_print("WARNING: ODE node encountered in controlFunc. ODEs are handled by _run_continuous_dynamics, not discrete control flow.")
             # This indicates a malformed controlFunc if it directly contains an ODE.
-            status["terminated"] = True
-            status["reward_delta"] = -100.0
-            status["info"] = "unexpected_ode_in_control_flow"
-            return status
+            return {"terminated": True, "reward_delta": -100.0, "info": "unexpected_ode_in_control_flow"}
 
         else:
-            self._debug_print(f"ERROR: Unsupported HybridProgram node type in _execute_hp_node: {type(hp_node)}")
-            status["terminated"] = True
-            status["reward_delta"] = -100.0
-            status["info"] = "unsupported_hp_node_type"
-            return status
+            self._debug_print(f"ERROR: Unsupported HybridProgram node type in _execute_controller_node: {type(hp_node)}")
+            return {"terminated": True, "reward_delta": -100.0, "info": "unsupported_hp_node_type"}
 
 
     def step(self, action):

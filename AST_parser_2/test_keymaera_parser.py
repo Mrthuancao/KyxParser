@@ -25,6 +25,56 @@ from ast_config import (
 
 class TestKeYmaeraParser(unittest.TestCase):
 
+    def test_controller_choices_respect_handlers_and_stop_on_failed_test(self):
+        model_text = '''
+        Theorem "controller handlers"
+        Definitions
+            HP controlFunc ::= {
+                {x := *; ?x > 0; y := x;}
+                ++ {y := -1;}
+            };
+        End.
+        ProgramVariables
+            Real x;
+            Real y;
+        End.
+        Problem
+            x = 0 & y = 0 -> [{x' = 0 & x >= -100}] true
+        End.
+        '''
+        model = KeYmaeraParser(model_text).parse()
+        code = GymnasiumEnvironmentGenerator('ControllerHandlers').generate_environment_code(model)
+        namespace = {'__name__': 'controller_handlers_test'}
+        exec(compile(code, '<controller-handlers>', 'exec'), namespace)
+        env = namespace['KeYmaeraGymEnv']()
+        self.addCleanup(env.close)
+        env.current_state.update({'x': 0.0, 'y': 0.0})
+        env._nondeterministic_assignment_handler = lambda name: 3.0
+        env._assignment_handler = lambda name, value: value + 1
+        self.assertFalse(env._execute_control_flow(0)['terminated'])
+        self.assertEqual(env.current_state['x'], 3.0)
+        self.assertEqual(env.current_state['y'], 4.0)
+
+        env.current_state['y'] = 0.0
+        env._controller_test_handler = lambda condition: False
+        status = env._execute_control_flow(0)
+        self.assertTrue(status['terminated'])
+        self.assertEqual(status['reward_delta'], -100.0)
+        self.assertEqual(status['info'], 'test_condition_failed')
+        self.assertEqual(env.current_state['y'], 0.0)
+
+        self.assertFalse(env._execute_control_flow(1)['terminated'])
+        self.assertEqual(env.current_state['y'], 0.0)
+
+        invalid_path = env._execute_controller_node(env.control_flow_program_ast)
+        self.assertEqual(invalid_path['info'], 'invalid_control_choice_path')
+        self.assertEqual(invalid_path['reward_delta'], -100.0)
+
+        del env._nondeterministic_assignment_handler
+        defaulted = env._execute_controller_node(NondetAssignment(VarRef('x')))
+        self.assertEqual(defaulted['info'], 'nondet_assignment_defaulted')
+        self.assertEqual(env.current_state['x'], 0.0)
+
     def test_continuous_dynamics_domain_and_solver_failures(self):
         model_text = '''
         Theorem "continuous dynamics"
