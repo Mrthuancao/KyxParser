@@ -712,47 +712,25 @@ class KeYmaeraGymEnv(gym.Env):
             raise RuntimeError(f"Error evaluating expression '{expression_str}': {e}")
 
     def _evaluate_sympy_function_calls(self, sympy_expr_node, current_subs):
-        # Helper function to evaluate symbolic function calls within a SymPy expression.
-        # This is necessary because user-defined functions are Python callables, not SymPy's built-in functions.
-        # Base case 1: If it's a number (sympy.Float or sympy.Integer), return its Python float value.
-        # This handles direct numerical constants.
         if isinstance(sympy_expr_node, (sympy.Float, sympy.Integer)):
             return float(sympy_expr_node)
 
-        # Base case 2: If it's a simple sympy.Symbol, substitute its value directly.
-        # This must come BEFORE the `hasattr(sympy_expr_node, 'args')` check to prevent the Symbol() TypeError.
         if isinstance(sympy_expr_node, sympy.Symbol):
-            # If the symbol has a numerical value in the substitution dictionary, use it.
-            if sympy_expr_node in current_subs:
-                return current_subs[sympy_expr_node]
-            # If not in subs_dict, it means it's a symbol that should remain symbolic.
-            # In contexts like ODE evaluation, all variables should ideally be numerical at this point.
-            # Returning the symbol itself might lead to further errors if the solver expects only numbers.
-            return sympy_expr_node
+            return current_subs.get(sympy_expr_node, sympy_expr_node)
 
-        # If it's a SymPy Function and its name matches a user-defined function
-        if isinstance(sympy_expr_node, sympy.Function) and str(sympy_expr_node.func) in self.user_defined_functions:
-            func_name = str(sympy_expr_node.func)
-            # Recursively evaluate arguments before calling the Python function
-            evaluated_args = [self._evaluate_sympy_function_calls(arg, current_subs) for arg in sympy_expr_node.args]
-            # Call the actual Python implementation method (which uses _evaluate_expression)
-            # self.user_defined_functions stores the bound methods, so no need to pass 'self' explicitly.
-            return self.user_defined_functions[func_name](*evaluated_args) 
-        
-        # Recursively apply to arguments of other SymPy expressions (e.g., Add, Mul, Pow, etc.)
-        # This check should come after handling specific base types like Symbol, Float, Integer.
-        if hasattr(sympy_expr_node, 'args'): # Check if it's a SymPy expression with arguments
-            # Create a new expression with evaluated arguments
-            return sympy_expr_node.func(*[self._evaluate_sympy_function_calls(arg, current_subs) for arg in sympy_expr_node.args])
-        
-        # Fallback: If it's none of the above (e.g., a Python literal like an int/float that wasn't part of a SymPy expression,
-        # or a SymPy object that doesn't have args and wasn't caught by earlier checks like sympy.Number),
-        # attempt a final substitution or just return the node.
-        # The original `sympy_expr_node.subs(current_subs)` is generally robust for SymPy objects.
+        if hasattr(sympy_expr_node, 'args'):
+            function = sympy_expr_node.func
+            if isinstance(sympy_expr_node, sympy.Function):
+                function = self.user_defined_functions.get(str(function), function)
+            evaluated_args = [
+                self._evaluate_sympy_function_calls(arg, current_subs)
+                for arg in sympy_expr_node.args
+            ]
+            return function(*evaluated_args)
+
         try:
             return sympy_expr_node.subs(current_subs)
         except AttributeError:
-            # If it's a pure Python object that doesn't have a .subs method, return it as is.
             return sympy_expr_node
 
     def _simulation_domain_comparisons(self, formula):

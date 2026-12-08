@@ -2,6 +2,7 @@ import unittest
 import re
 import tempfile
 import numpy as np
+import sympy
 from pathlib import Path
 from typing import List, Optional, Union, Dict, Any
 import os # Import os module for file path manipulation
@@ -55,6 +56,38 @@ class TestKeYmaeraParser(unittest.TestCase):
             env._evaluate_expression(ASTNode(), {})
         with self.assertRaisesRegex(RuntimeError, 'Error evaluating expression'):
             env._evaluate_expression('1 / 0', {})
+
+    def test_sympy_evaluation_recurses_through_functions_and_substitutions(self):
+        model_text = '''
+        Theorem "sympy evaluation"
+        Definitions
+            Real ep = 0.1;
+        End.
+        ProgramVariables
+            Real ar;
+            Real x;
+        End.
+        Problem
+            ar = 0 & x = 0 -> [{x' = ar}] true
+        End.
+        '''
+        model = KeYmaeraParser(model_text).parse()
+        code = GymnasiumEnvironmentGenerator('SympyTest').generate_environment_code(model)
+        namespace = {'__name__': 'sympy_evaluation_test'}
+        exec(compile(code, '<sympy-evaluation>', 'exec'), namespace)
+        env = namespace['KeYmaeraGymEnv']()
+        self.addCleanup(env.close)
+        env.user_defined_functions['triple'] = lambda value: value * 3
+        x, y = sympy.symbols('x y')
+        triple = sympy.Function('triple')
+        expr = triple(x + 1) + x
+
+        self.assertEqual(env._evaluate_sympy_function_calls(expr, {x: 2.0}), 11.0)
+        self.assertEqual(env._evaluate_sympy_function_calls(y, {x: 2.0}), y)
+        self.assertTrue(env._evaluate_sympy_function_calls(sympy.Lt(x, 3), {x: 2.0}))
+        self.assertEqual(env._evaluate_sympy_function_calls(sympy.sin(x), {x: 0}), 0)
+        self.assertEqual(env._evaluate_sympy_function_calls(sympy.Rational(1, 2), {}), sympy.Rational(1, 2))
+        self.assertEqual(env._evaluate_sympy_function_calls(7, {}), 7)
 
     def test_generic_action_and_observation_spaces_without_controller(self):
         model_text = '''
