@@ -24,6 +24,50 @@ from ast_config import (
 
 class TestKeYmaeraParser(unittest.TestCase):
 
+    def test_simulation_choices_probe_branches_without_leaking_state(self):
+        model_text = '''
+        Theorem "simulation choices"
+        Definitions
+            Real ep = 0.1;
+        End.
+        ProgramVariables
+            Real ar;
+            Real x;
+            Real y;
+        End.
+        Problem
+            ar = 0 & x = 0 & y = 0 -> [{x' = ar}] true
+        End.
+        '''
+        model = KeYmaeraParser(model_text).parse()
+        code = GymnasiumEnvironmentGenerator('SimulationChoices').generate_environment_code(model)
+        namespace = {'__name__': 'simulation_choices_test'}
+        exec(compile(code, '<simulation-choices>', 'exec'), namespace)
+        env = namespace['KeYmaeraGymEnv']()
+        self.addCleanup(env.close)
+        env.current_state.update({'x': 0.0, 'y': 0.0})
+
+        rejected = Sequence([
+            Assignment(VarRef('x'), Literal(10)),
+            Test(BooleanLiteral(False)),
+        ])
+        accepted = Sequence([
+            Test(Comparison('=', VarRef('x'), Literal(0))),
+            Assignment(VarRef('y'), Literal(5)),
+        ])
+        choice = Choice(rejected, Choice(rejected, accepted))
+        self.assertTrue(env._execute_simulation_program(choice))
+        self.assertEqual(env.current_state['x'], 0.0)
+        self.assertEqual(env.current_state['y'], 5.0)
+
+        self.assertFalse(env._execute_simulation_program(Choice(rejected, rejected)))
+        self.assertEqual(env.current_state['x'], 0.0)
+
+        invalid = Sequence([Assignment(VarRef('x'), Literal(10)), VarRef('unexpanded')])
+        with self.assertRaisesRegex(ValueError, 'Unexpanded hybrid-program reference'):
+            env._execute_simulation_program(Choice(invalid, accepted))
+        self.assertEqual(env.current_state['x'], 0.0)
+
     def test_modal_ode_stops_at_domain_and_rejects_invalid_initial_state(self):
         model_text = '''
         Theorem "ODE boundaries"

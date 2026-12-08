@@ -871,6 +871,16 @@ class KeYmaeraGymEnv(gym.Env):
                 )
         return True
 
+    def _execute_simulation_choice(self, program, probe):
+        enabled_branches = [
+            branch for branch in self._flatten_simulation_choice(program)
+            if self._simulation_program_is_enabled(branch)
+        ]
+        if not enabled_branches:
+            return False
+        selected = int(self.np_random.integers(len(enabled_branches)))
+        return self._execute_simulation_program(enabled_branches[selected], probe)
+
     def _execute_simulation_program(self, program, probe=False):
         if isinstance(program, HPBlock):
             return self._execute_simulation_program(program.program, probe)
@@ -880,19 +890,7 @@ class KeYmaeraGymEnv(gym.Env):
                     return False
             return True
         if isinstance(program, Choice):
-            enabled_branches = []
-            for branch in self._flatten_simulation_choice(program):
-                saved_state = copy.deepcopy(self.current_state)
-                try:
-                    if self._execute_simulation_program(branch, probe=True):
-                        enabled_branches.append(branch)
-                finally:
-                    self.current_state.clear()
-                    self.current_state.update(saved_state)
-            if not enabled_branches:
-                return False
-            selected = int(self.np_random.integers(len(enabled_branches)))
-            return self._execute_simulation_program(enabled_branches[selected], probe)
+            return self._execute_simulation_choice(program, probe)
         if isinstance(program, Test):
             return bool(self._evaluate_expression(program.condition, self.current_state))
         if isinstance(program, Assignment):
