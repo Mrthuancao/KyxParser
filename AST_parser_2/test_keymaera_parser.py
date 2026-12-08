@@ -25,6 +25,68 @@ from ast_config import (
 
 class TestKeYmaeraParser(unittest.TestCase):
 
+    def test_expr_to_z3_translates_functions_and_reports_unsupported_expressions(self):
+        model_text = '''
+        Theorem "Z3 expressions"
+        Definitions
+            Real ep = 0.1;
+        End.
+        ProgramVariables
+            Real x;
+        End.
+        Problem
+            x = 0 -> [{x' = 0}] true
+        End.
+        '''
+        model = KeYmaeraParser(model_text).parse()
+        code = GymnasiumEnvironmentGenerator('Z3Expressions').generate_environment_code(model)
+        namespace = {'__name__': 'z3_expression_test'}
+        exec(compile(code, '<z3-expressions>', 'exec'), namespace)
+        env = namespace['KeYmaeraGymEnv']()
+        self.addCleanup(env.close)
+        env.config['function_definitions'] = [
+            {'name': 'shift', 'args': ['a'], 'body': 'a + offset'},
+            {'name': 'positive', 'args': ['v'], 'body': 'self._shift_impl(v) > limit'},
+            {'name': 'two', 'args': [], 'body': '2'},
+            {'name': 'outer', 'args': ['a'], 'body': 'a + shift(a)'},
+        ]
+        z3 = namespace['z3']
+        x = z3.Real('x')
+        symbols = {'x': x}
+        constants = {'offset': 2, 'limit': 5}
+        cases = (
+            ('', z3.BoolVal(True)),
+            (
+                '0 <= self._shift_impl(x) < limit and not (positive(-x) or x == 3)',
+                z3.And(0 <= x + 2, x + 2 < 5, z3.Not(z3.Or(-x + 2 > 5, x == 3))),
+            ),
+            (
+                'min(x, limit) + self._max_impl(x, offset) == pow(x, 2)',
+                z3.If(x <= 5, x, 5) + z3.If(x >= 2, x, 2) == x ** 2,
+            ),
+            ('self._two_impl() == two() and self.offset == offset', z3.BoolVal(True)),
+            ('outer(x) == 2 * x + 2 and self._x_impl() == x', z3.BoolVal(True)),
+            ('min(x, 5, 7) == self._max_impl(x, 5, 7)', z3.BoolVal(True)),
+            ('unknown(x) or missing() > 0', z3.Or(z3.Bool('unknown'), z3.Real('missing') > 0)),
+        )
+        for expression, expected in cases:
+            with self.subTest(expression=expression):
+                actual = env._expr_to_z3(expression, symbols, constants)
+                solver = z3.Solver()
+                solver.add(z3.Xor(actual, expected))
+                self.assertEqual(solver.check(), z3.unsat)
+
+        for expression, detail in (
+            ('x // 2', 'Unsupported binary operator'),
+            ('x is 1', 'Unsupported comparison operator'),
+            ('x.real', 'Unsupported attribute access'),
+            ('self._unknown_impl(x)', 'Unsupported method call'),
+            ('x +', 'invalid syntax'),
+        ):
+            with self.subTest(expression=expression):
+                with self.assertRaisesRegex(ValueError, detail):
+                    env._expr_to_z3(expression, symbols, constants)
+
     def test_controller_choices_respect_handlers_and_stop_on_failed_test(self):
         model_text = '''
         Theorem "controller handlers"

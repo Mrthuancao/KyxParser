@@ -1586,43 +1586,148 @@ class KeYmaeraGymEnv(gym.Env):
                 sample_ranges[var_name] = (-100.0, 100.0)
         return sample_ranges
 
-    def _expr_to_z3(self, expr: str, z3_symbols: Dict[str, z3.ArithRef], fixed_constants_map: Dict[str, float]):
-        expr = expr.strip()
-        if not expr:
-            return z3.BoolVal(True)
+    def _find_z3_function_definition(self, function_name):
+        for func_config in self.config.get('function_definitions', []):
+            if func_config.get('name') == function_name:
+                return func_config
+        return None
 
-        def find_function_body(function_name: str):
-            for func_config in self.config.get('function_definitions', []):
-                if func_config.get('name') == function_name:
-                    return func_config
-            return None
-
-        def is_boolean_function_definition(function_name: str):
-            func_def = find_function_body(function_name)
-            if func_def is None:
-                return False
-            body = func_def.get('body')
-            if not isinstance(body, str):
-                return False
-            try:
-                parsed = ast.parse(body, mode='eval').body
-            except SyntaxError:
-                return False
-            if isinstance(parsed, ast.BoolOp):
-                return True
-            if isinstance(parsed, ast.Compare):
-                return True
-            if isinstance(parsed, ast.UnaryOp) and isinstance(parsed.op, ast.Not):
-                return True
-            if isinstance(parsed, ast.Call):
-                func = parsed.func
-                if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and func.value.id == 'self':
-                    return is_boolean_function_definition(func.attr.replace('_impl', '').lstrip('_'))
-                if isinstance(func, ast.Name):
-                    return is_boolean_function_definition(func.id)
-            if isinstance(parsed, ast.Name):
-                return parsed.id in ('True', 'False')
+    def _is_boolean_z3_function_definition(self, function_name):
+        func_def = self._find_z3_function_definition(function_name)
+        if func_def is None:
             return False
+        body = func_def.get('body')
+        if not isinstance(body, str):
+            return False
+        try:
+            parsed = ast.parse(body, mode='eval').body
+        except SyntaxError:
+            return False
+        if isinstance(parsed, ast.BoolOp):
+            return True
+        if isinstance(parsed, ast.Compare):
+            return True
+        if isinstance(parsed, ast.UnaryOp) and isinstance(parsed.op, ast.Not):
+            return True
+        if isinstance(parsed, ast.Call):
+            func = parsed.func
+            if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and func.value.id == 'self':
+                return self._is_boolean_z3_function_definition(func.attr.replace('_impl', '').lstrip('_'))
+            if isinstance(func, ast.Name):
+                return self._is_boolean_z3_function_definition(func.id)
+        if isinstance(parsed, ast.Name):
+            return parsed.id in ('True', 'False')
+        return False
+
+    def _convert_z3_binary(self, node, local_bindings, convert):
+        left = convert(node.left, local_bindings)
+        right = convert(node.right, local_bindings)
+        if isinstance(node.op, ast.Add):
+            return left + right
+        if isinstance(node.op, ast.Sub):
+            return left - right
+        if isinstance(node.op, ast.Mult):
+            return left * right
+        if isinstance(node.op, ast.Div):
+            return left / right
+        if isinstance(node.op, ast.Pow):
+            return left ** right
+        if isinstance(node.op, ast.Mod):
+            return left % right
+        raise ValueError(f"Unsupported binary operator in initial condition: {type(node.op).__name__}")
+
+    def _convert_z3_comparison(self, node, local_bindings, convert):
+        left = convert(node.left, local_bindings)
+        comparisons = []
+        for op, comp in zip(node.ops, node.comparators):
+            right = convert(comp, local_bindings)
+            if isinstance(op, ast.Gt):
+                comparisons.append(left > right)
+            elif isinstance(op, ast.GtE):
+                comparisons.append(left >= right)
+            elif isinstance(op, ast.Lt):
+                comparisons.append(left < right)
+            elif isinstance(op, ast.LtE):
+                comparisons.append(left <= right)
+            elif isinstance(op, ast.Eq):
+                comparisons.append(left == right)
+            elif isinstance(op, ast.NotEq):
+                comparisons.append(left != right)
+            else:
+                raise ValueError(f"Unsupported comparison operator in initial condition: {type(op).__name__}")
+            left = right
+        if not comparisons:
+            return z3.BoolVal(True)
+        if len(comparisons) == 1:
+            return comparisons[0]
+        return z3.And(*comparisons)
+
+    def _make_z3_expression_converter(self, z3_symbols, fixed_constants_map):
+
+        def resolve_name(name, local_bindings):
+            if name in local_bindings:
+                return local_bindings[name]
+            if name in z3_symbols:
+                return z3_symbols[name]
+            if name in fixed_constants_map:
+                return z3.RealVal(str(fixed_constants_map[name]))
+            if name in ('True', 'False'):
+                return z3.BoolVal(name == 'True')
+            return z3.Real(name)
+
+        def convert_call(node, local_bindings):
+            is_method = (
+                isinstance(node.func, ast.Attribute)
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == 'self'
+            )
+            if is_method:
+                func_name = node.func.attr
+                if func_name.endswith('_impl'):
+                    func_name = func_name[:-5]
+                func_name = func_name.lstrip('_')
+            elif isinstance(node.func, ast.Name):
+                func_name = node.func.id
+            else:
+                raise ValueError(f"Unsupported call in initial condition: {ast.dump(node)}")
+
+            func_def = self._find_z3_function_definition(func_name)
+            if func_def is not None:
+                arg_names = func_def.get('args', [])
+                if not node.args and not arg_names:
+                    return convert(ast.parse(func_def['body'], mode='eval').body, local_bindings)
+                new_local_bindings = dict(local_bindings)
+                for arg_name, arg_node in zip(arg_names, node.args):
+                    new_local_bindings[arg_name] = convert(arg_node, local_bindings)
+                return convert(ast.parse(func_def['body'], mode='eval').body, new_local_bindings)
+
+            if is_method and not node.args:
+                if func_name in local_bindings or func_name in z3_symbols or func_name in fixed_constants_map:
+                    return resolve_name(func_name, local_bindings)
+                if self._is_boolean_z3_function_definition(func_name):
+                    return z3.Bool(func_name)
+                return z3.Real(func_name)
+
+            if func_name in ('min', 'max'):
+                values = [convert(arg, local_bindings) for arg in node.args]
+                if len(values) == 2:
+                    a, b = values
+                    return z3.If(a <= b, a, b) if func_name == 'min' else z3.If(a >= b, a, b)
+                if values:
+                    return values[0]
+            if is_method:
+                raise ValueError(f"Unsupported method call in initial condition: {func_name}")
+            if func_name == 'pow' and len(node.args) == 2:
+                base, exp = [convert(arg, local_bindings) for arg in node.args]
+                return base ** exp
+            if func_name in ('float', 'int', 'bool') and len(node.args) == 1:
+                return convert(node.args[0], local_bindings)
+            # Treat unknown function calls as a symbolic placeholder for the function name.
+            if not node.args:
+                if self._is_boolean_z3_function_definition(func_name):
+                    return z3.Bool(func_name)
+                return z3.Real(func_name)
+            return z3.Bool(func_name)
 
         def convert(node, local_bindings=None):
             local_bindings = {} if local_bindings is None else local_bindings
@@ -1643,72 +1748,18 @@ class KeYmaeraGymEnv(gym.Env):
                 if isinstance(node.op, ast.UAdd):
                     return operand
             if isinstance(node, ast.BinOp):
-                left = convert(node.left, local_bindings)
-                right = convert(node.right, local_bindings)
-                if isinstance(node.op, ast.Add):
-                    return left + right
-                if isinstance(node.op, ast.Sub):
-                    return left - right
-                if isinstance(node.op, ast.Mult):
-                    return left * right
-                if isinstance(node.op, ast.Div):
-                    return left / right
-                if isinstance(node.op, ast.Pow):
-                    return left ** right
-                if isinstance(node.op, ast.Mod):
-                    return left % right
-                raise ValueError(f"Unsupported binary operator in initial condition: {type(node.op).__name__}")
+                return self._convert_z3_binary(node, local_bindings, convert)
             if isinstance(node, ast.Compare):
-                left = convert(node.left, local_bindings)
-                comparisons = []
-                for op, comp in zip(node.ops, node.comparators):
-                    right = convert(comp, local_bindings)
-                    if isinstance(op, ast.Gt):
-                        comparisons.append(left > right)
-                    elif isinstance(op, ast.GtE):
-                        comparisons.append(left >= right)
-                    elif isinstance(op, ast.Lt):
-                        comparisons.append(left < right)
-                    elif isinstance(op, ast.LtE):
-                        comparisons.append(left <= right)
-                    elif isinstance(op, ast.Eq):
-                        comparisons.append(left == right)
-                    elif isinstance(op, ast.NotEq):
-                        comparisons.append(left != right)
-                    else:
-                        raise ValueError(f"Unsupported comparison operator in initial condition: {type(op).__name__}")
-                    left = right
-                if not comparisons:
-                    return z3.BoolVal(True)
-                if len(comparisons) == 1:
-                    return comparisons[0]
-                return z3.And(*comparisons)
+                return self._convert_z3_comparison(node, local_bindings, convert)
             if isinstance(node, ast.Attribute):
                 if isinstance(node.value, ast.Name) and node.value.id == 'self':
                     attr_name = node.attr
                     if attr_name.endswith('_impl'):
                         attr_name = attr_name[:-5]
-                    attr_name = attr_name.lstrip('_')
-                    if attr_name in local_bindings:
-                        return local_bindings[attr_name]
-                    if attr_name in z3_symbols:
-                        return z3_symbols[attr_name]
-                    if attr_name in fixed_constants_map:
-                        return z3.RealVal(str(fixed_constants_map[attr_name]))
-                    if attr_name in ('True', 'False'):
-                        return z3.BoolVal(attr_name == 'True')
-                    return z3.Real(attr_name)
+                    return resolve_name(attr_name.lstrip('_'), local_bindings)
                 raise ValueError(f"Unsupported attribute access in initial condition: {ast.dump(node)}")
             if isinstance(node, ast.Name):
-                if node.id in local_bindings:
-                    return local_bindings[node.id]
-                if node.id in z3_symbols:
-                    return z3_symbols[node.id]
-                if node.id in fixed_constants_map:
-                    return z3.RealVal(str(fixed_constants_map[node.id]))
-                if node.id in ('True', 'False'):
-                    return z3.BoolVal(node.id == 'True')
-                return z3.Real(node.id)
+                return resolve_name(node.id, local_bindings)
             if isinstance(node, ast.Constant):
                 if isinstance(node.value, bool):
                     return z3.BoolVal(node.value)
@@ -1718,78 +1769,19 @@ class KeYmaeraGymEnv(gym.Env):
             if isinstance(node, ast.Num):
                 return z3.RealVal(str(node.n))
             if isinstance(node, ast.Call):
-                if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name) and node.func.value.id == 'self':
-                    method_name = node.func.attr
-                    if method_name.endswith('_impl'):
-                        method_name = method_name[:-5]
-                    method_name = method_name.lstrip('_')
-                    func_def = find_function_body(method_name)
-                    if func_def is not None:
-                        arg_names = func_def.get('args', [])
-                        if not node.args and not arg_names:
-                            return convert(ast.parse(func_def['body'], mode='eval').body, local_bindings)
-                        new_local_bindings = dict(local_bindings)
-                        for arg_name, arg_node in zip(arg_names, node.args):
-                            new_local_bindings[arg_name] = convert(arg_node, local_bindings)
-                        return convert(ast.parse(func_def['body'], mode='eval').body, new_local_bindings)
-
-                    if not node.args:
-                        if method_name in local_bindings:
-                            return local_bindings[method_name]
-                        if method_name in z3_symbols:
-                            return z3_symbols[method_name]
-                        if method_name in fixed_constants_map:
-                            return z3.RealVal(str(fixed_constants_map[method_name]))
-                        if is_boolean_function_definition(method_name):
-                            return z3.Bool(method_name)
-                        return z3.Real(method_name)
-
-                    if method_name in ('min', 'max'):
-                        values = [convert(arg, local_bindings) for arg in node.args]
-                        if len(values) == 2:
-                            a, b = values
-                            return z3.If(a <= b, a, b) if method_name == 'min' else z3.If(a >= b, a, b)
-                        return values[0]
-
-                    raise ValueError(f"Unsupported method call in initial condition: {method_name}")
-
-                if isinstance(node.func, ast.Name):
-                    func_name = node.func.id
-                    func_def = find_function_body(func_name)
-                    if func_def is not None:
-                        arg_names = func_def.get('args', [])
-                        if not node.args and not arg_names:
-                            return convert(ast.parse(func_def['body'], mode='eval').body, local_bindings)
-                        new_local_bindings = dict(local_bindings)
-                        for arg_name, arg_node in zip(arg_names, node.args):
-                            new_local_bindings[arg_name] = convert(arg_node, local_bindings)
-                        return convert(ast.parse(func_def['body'], mode='eval').body, new_local_bindings)
-
-                    if func_name in ('min', 'max'):
-                        values = [convert(arg, local_bindings) for arg in node.args]
-                        if len(values) == 2:
-                            a, b = values
-                            return z3.If(a <= b, a, b) if func_name == 'min' else z3.If(a >= b, a, b)
-                        if values:
-                            return values[0]
-                    if func_name == 'pow' and len(node.args) == 2:
-                        base, exp = [convert(arg, local_bindings) for arg in node.args]
-                        return base ** exp
-                    if func_name in ('float', 'int', 'bool') and len(node.args) == 1:
-                        return convert(node.args[0], local_bindings)
-                    # Treat unknown function calls as a symbolic placeholder for the function name.
-                    if not node.args:
-                        if is_boolean_function_definition(func_name):
-                            return z3.Bool(func_name)
-                        return z3.Real(func_name)
-                    return z3.Bool(func_name)
-
-                raise ValueError(f"Unsupported call in initial condition: {ast.dump(node)}")
+                return convert_call(node, local_bindings)
             raise ValueError(f"Unsupported expression node in initial condition: {type(node).__name__}")
+
+        return convert
+
+    def _expr_to_z3(self, expr: str, z3_symbols: Dict[str, z3.ArithRef], fixed_constants_map: Dict[str, float]):
+        expr = expr.strip()
+        if not expr:
+            return z3.BoolVal(True)
 
         try:
             parsed = ast.parse(expr, mode='eval')
-            return convert(parsed)
+            return self._make_z3_expression_converter(z3_symbols, fixed_constants_map)(parsed)
         except Exception as exc:
             raise ValueError(f"Failed to translate initial condition to Z3: {expr} -> {exc}") from exc
 
