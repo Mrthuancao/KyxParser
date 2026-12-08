@@ -24,6 +24,58 @@ from ast_config import (
 
 class TestKeYmaeraParser(unittest.TestCase):
 
+    def test_modal_ode_stops_at_domain_and_rejects_invalid_initial_state(self):
+        model_text = '''
+        Theorem "ODE boundaries"
+        Definitions
+            Real ep = 0.1;
+        End.
+        ProgramVariables
+            Real ar;
+            Real x;
+        End.
+        Problem
+            ar = 0 & x = 0 -> [{x' = ar}] true
+        End.
+        '''
+        model = KeYmaeraParser(model_text).parse()
+        code = GymnasiumEnvironmentGenerator('OdeBoundaries').generate_environment_code(model)
+        namespace = {'__name__': 'ode_boundaries_test'}
+        exec(compile(code, '<ode-boundaries>', 'exec'), namespace)
+        env = namespace['KeYmaeraGymEnv']()
+        self.addCleanup(env.close)
+        domain = Comparison('<=', VarRef('x'), Literal(1))
+        ode = ODE([ODEEquation(VarRef('x'), Literal(1))], domain)
+        env.time_step = 2.0
+        env.current_state['x'] = 0.0
+        self.assertTrue(env._integrate_simulation_ode(ode))
+        self.assertAlmostEqual(env.current_state['x'], 1.0)
+        self.assertAlmostEqual(env.simulation_elapsed_time, 1.0)
+
+        env.current_state['x'] = 2.0
+        self.assertFalse(env._integrate_simulation_ode(ode))
+        self.assertEqual(env.current_state['x'], 2.0)
+        self.assertAlmostEqual(env.simulation_elapsed_time, 1.0)
+
+        env.current_state['x'] = 1.0 - 1e-10
+        env.time_step = 0.5
+        inward = ODE([ODEEquation(VarRef('x'), Literal(-1))], domain)
+        self.assertTrue(env._integrate_simulation_ode(inward))
+        self.assertAlmostEqual(env.current_state['x'], 0.5)
+        self.assertAlmostEqual(env.simulation_elapsed_time, 1.5)
+
+        env.current_state['x'] = 0.0
+        unconstrained = ODE([ODEEquation(VarRef('x'), Literal(1))], None)
+        self.assertTrue(env._integrate_simulation_ode(unconstrained))
+        self.assertAlmostEqual(env.current_state['x'], 0.5)
+        self.assertAlmostEqual(env.simulation_elapsed_time, 2.0)
+
+        env.current_state['x'] = 0.0
+        true_domain = ODE([ODEEquation(VarRef('x'), Literal(1))], BooleanLiteral(True))
+        self.assertTrue(env._integrate_simulation_ode(true_domain))
+        self.assertAlmostEqual(env.current_state['x'], 0.5)
+        self.assertAlmostEqual(env.simulation_elapsed_time, 2.5)
+
     def test_expression_evaluation_supports_context_ast_and_numeric_results(self):
         model_text = '''
         Theorem "expression evaluation"

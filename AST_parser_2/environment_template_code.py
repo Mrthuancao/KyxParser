@@ -659,27 +659,75 @@ class KeYmaeraGymEnv(gym.Env):
             )
         return [choice]
 
+    def _snap_simulation_domain_boundaries(self, domain_constraint, tolerance):
+        for comparison in self._simulation_domain_comparisons(domain_constraint):
+            if not isinstance(comparison.left, VarRef) and not isinstance(
+                comparison.right, VarRef
+            ):
+                continue
+            left_value = float(self._evaluate_expression(comparison.left, self.current_state))
+            right_value = float(self._evaluate_expression(comparison.right, self.current_state))
+            if abs(left_value - right_value) > tolerance:
+                continue
+            if isinstance(comparison.left, VarRef):
+                self.current_state[comparison.left.name] = right_value
+            else:
+                self.current_state[comparison.right.name] = left_value
+
+    def _simulation_ode_boundary_events(
+        self, domain_constraint, tolerance, state_at, evaluate_at_state
+    ):
+        events = []
+        comparisons = []
+        if domain_constraint is None:
+            return events, comparisons
+
+        for comparison in self._simulation_domain_comparisons(domain_constraint):
+            if comparison.op not in ('<', '<=', '>', '>='):
+                continue
+
+            def boundary(_time, values, comparison=comparison):
+                state = state_at(values)
+                left = self._compile_simulation_term(comparison.left)
+                right = self._compile_simulation_term(comparison.right)
+                boundary_value = float(
+                    evaluate_at_state(left, state)
+                    - evaluate_at_state(right, state)
+                )
+                if _time == 0.0 and abs(boundary_value) <= tolerance:
+                    crossing_direction = 1 if comparison.op in ('<', '<=') else -1
+                    event_epsilon = max(1e-12, self.ode_solver_tolerance * 1e-3)
+                    return -crossing_direction * event_epsilon
+                return boundary_value
+
+            boundary.terminal = True
+            boundary.direction = 1 if comparison.op in ('<', '<=') else -1
+            events.append(boundary)
+            comparisons.append(comparison)
+        return events, comparisons
+
+    def _apply_simulation_ode_boundaries(self, event_comparisons, event_times):
+        for comparison, times in zip(event_comparisons, event_times):
+            if not len(times):
+                continue
+            if isinstance(comparison.left, VarRef):
+                self.current_state[comparison.left.name] = self._evaluate_expression(
+                    comparison.right, self.current_state
+                )
+            elif isinstance(comparison.right, VarRef):
+                self.current_state[comparison.right.name] = self._evaluate_expression(
+                    comparison.left, self.current_state
+                )
+
     def _integrate_simulation_ode(self, ode):
         if ode.domain_constraint is not None and not self._evaluate_expression(
             ode.domain_constraint, self.current_state
         ):
             return False
 
+        snap_tolerance = max(1e-9, self.ode_solver_tolerance * 10)
         if ode.domain_constraint is not None:
-            snap_tolerance = max(1e-9, self.ode_solver_tolerance * 10)
-            for comparison in self._simulation_domain_comparisons(ode.domain_constraint):
-                if not isinstance(comparison.left, VarRef) and not isinstance(
-                    comparison.right, VarRef
-                ):
-                    continue
-                left_value = float(self._evaluate_expression(comparison.left, self.current_state))
-                right_value = float(self._evaluate_expression(comparison.right, self.current_state))
-                if abs(left_value - right_value) > snap_tolerance:
-                    continue
-                if isinstance(comparison.left, VarRef):
-                    self.current_state[comparison.left.name] = right_value
-                else:
-                    self.current_state[comparison.right.name] = left_value
+            self._snap_simulation_domain_boundaries(ode.domain_constraint, snap_tolerance)
 
         variables = [equation.var.name for equation in ode.equations]
         initial_values = [float(self.current_state[name]) for name in variables]
@@ -720,35 +768,9 @@ class KeYmaeraGymEnv(gym.Env):
                 for code in derivative_codes
             ]
 
-        events = []
-        event_comparisons = []
-        if ode.domain_constraint is not None:
-            for comparison in self._simulation_domain_comparisons(ode.domain_constraint):
-                if comparison.op not in ('<', '<=', '>', '>='):
-                    continue
-
-                def boundary(_time, values, comparison=comparison):
-                    state = state_at(values)
-                    left = self._compile_simulation_term(comparison.left)
-                    right = self._compile_simulation_term(comparison.right)
-                    boundary_value = float(
-                        evaluate_at_state(left, state)
-                        - evaluate_at_state(right, state)
-                    )
-                    if _time == 0.0 and abs(boundary_value) <= snap_tolerance:
-                        crossing_direction = (
-                            1 if comparison.op in ('<', '<=') else -1
-                        )
-                        event_epsilon = max(
-                            1e-12, self.ode_solver_tolerance * 1e-3
-                        )
-                        return -crossing_direction * event_epsilon
-                    return boundary_value
-
-                boundary.terminal = True
-                boundary.direction = 1 if comparison.op in ('<', '<=') else -1
-                events.append(boundary)
-                event_comparisons.append(comparison)
+        events, event_comparisons = self._simulation_ode_boundary_events(
+            ode.domain_constraint, snap_tolerance, state_at, evaluate_at_state
+        )
 
         solution = solve_ivp(
             derivatives,
@@ -764,17 +786,8 @@ class KeYmaeraGymEnv(gym.Env):
             raise RuntimeError(f"Hybrid-program ODE integration failed: {{solution.message}}")
 
         self.current_state.update(zip(variables, solution.y[:, -1]))
-        for comparison, event_times in zip(event_comparisons, solution.t_events):
-            if not len(event_times):
-                continue
-            if isinstance(comparison.left, VarRef):
-                self.current_state[comparison.left.name] = self._evaluate_expression(
-                    comparison.right, self.current_state
-                )
-            elif isinstance(comparison.right, VarRef):
-                self.current_state[comparison.right.name] = self._evaluate_expression(
-                    comparison.left, self.current_state
-                )
+        if solution.t_events is not None:
+            self._apply_simulation_ode_boundaries(event_comparisons, solution.t_events)
         self.simulation_elapsed_time += float(solution.t[-1])
         if ode.domain_constraint is not None:
             final_state = dict(self.current_state)
