@@ -1,6 +1,7 @@
 import unittest
 import re
 import tempfile
+from types import SimpleNamespace
 import numpy as np
 import sympy
 from pathlib import Path
@@ -23,6 +24,57 @@ from ast_config import (
 
 
 class TestKeYmaeraParser(unittest.TestCase):
+
+    def test_continuous_dynamics_domain_and_solver_failures(self):
+        model_text = '''
+        Theorem "continuous dynamics"
+        Definitions
+            Real ep = 0.1;
+        End.
+        ProgramVariables
+            Real ar;
+            Real x;
+            Real t;
+        End.
+        Problem
+            ar = 0 & x = 0 & t = 0 -> [{x' = ar, t' = 1 & x <= 1}] true
+        End.
+        '''
+        model = KeYmaeraParser(model_text).parse()
+        code = GymnasiumEnvironmentGenerator('ContinuousDynamics').generate_environment_code(model)
+        namespace = {'__name__': 'continuous_dynamics_test'}
+        exec(compile(code, '<continuous-dynamics>', 'exec'), namespace)
+        env = namespace['KeYmaeraGymEnv']()
+        self.addCleanup(env.close)
+        env.current_state.update({'x': 0.0, 't': 0.0, 'ar': 0.0})
+        env.time_step = 2.0
+        self.assertFalse(env._run_continuous_dynamics([1.0]))
+        self.assertAlmostEqual(env.current_state['x'], 1.0)
+        self.assertAlmostEqual(env.current_state['t'], 1.0)
+
+        env.current_state['x'] = 2.0
+        self.assertTrue(env._run_continuous_dynamics([1.0]))
+        self.assertEqual(env.last_dynamics_failure_reason, 'ode_domain_violation')
+
+        env.current_state['x'] = 0.0
+        env.time_step = 0.5
+        env.differential_domain_constraint = None
+        self.assertFalse(env._run_continuous_dynamics([1.0]))
+        self.assertAlmostEqual(env.current_state['x'], 0.5)
+        self.assertAlmostEqual(env.current_state['t'], 0.5)
+
+        env.current_state['x'] = 0.0
+        env.differential_domain_constraint = 'sympy.Or(sympy.Le(x, -1), sympy.Ge(x, 0))'
+        self.assertTrue(env._run_continuous_dynamics([-1.0]))
+        self.assertEqual(env.last_dynamics_failure_reason, 'ode_domain_violation')
+
+        env.current_state['x'] = 0.0
+        env.differential_domain_constraint = 'x <= 1'
+        namespace['solve_ivp'] = lambda *args, **kwargs: SimpleNamespace(
+            status=-1, message='test solver failure'
+        )
+        self.assertTrue(env._run_continuous_dynamics([1.0]))
+        self.assertEqual(env.last_dynamics_failure_reason, 'ode_solver_failure')
 
     def test_ode_system_uses_solver_state_and_time_without_mutating_current_state(self):
         model_text = '''
