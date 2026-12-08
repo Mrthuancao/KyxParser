@@ -553,9 +553,7 @@ class KeYmaeraGymEnv(gym.Env):
             if var not in self.sympy_symbols:
                 self.sympy_symbols[var] = sympy.Symbol(var)
 
-    def _evaluate_expression(self, expression: Union[str, ASTNode], context: Dict[str, Any]):
-        self._debug_print(f"DEBUG: _evaluate_expression called for: {{expression}} (type: {{type(expression)}})")
-
+    def _expression_to_eval_string(self, expression: Union[str, ASTNode]):
         if isinstance(expression, ASTNode):
             if isinstance(expression, Term):
                 expression_str = self._term_to_python_eval_str_env(expression)
@@ -564,49 +562,47 @@ class KeYmaeraGymEnv(gym.Env):
             else:
                 raise ValueError(f"Unsupported AST node type for evaluation: {{type(expression)}}")
             self._debug_print(f"DEBUG: Converted AST to expression_str: '{{expression_str}}'")
-        else: # Assume it's already a string
-            expression_str = expression
+            return expression_str
+        return expression
 
-        # Prepare the execution environment for eval()
-        eval_globals = {{
-            '__builtins__': None, # Restrict builtins for safety
+    def _expression_eval_globals(self):
+        return {{
+            '__builtins__': None,
             'True': True, 'False': False, 'None': None,
-            'self': self, # Allow access to self for calling methods
-            'np': np, # Allow numpy functions
-            'math': math, # Allow math functions (e.g., for power `**`)
+            'self': self,
+            'np': np,
+            'math': math,
             'abs': abs, 'min': min, 'max': max,
             'float': float, 'int': int, 'bool': bool,
-            # Add sympy objects explicitly if any sympy constructs are still generated for eval
             'sympy': sympy,
             'Symbol': sympy.Symbol, 'Eq': sympy.Eq, 'Ne': sympy.Ne,
             'Gt': sympy.Gt, 'Lt': sympy.Lt, 'Ge': sympy.Ge, 'Le': sympy.Le,
             'And': sympy.And, 'Or': sympy.Or, 'Not': sympy.Not,
             'Implies': sympy.Implies, 'Equivalent': sympy.Equivalent,
-            'Function': sympy.Function, # Needed if symbolic functions are passed to eval
+            'Function': sympy.Function,
         }}
-        
-        # Add current state variables and constants to locals
-        eval_locals = {{}}
-        eval_locals.update(self.current_state)
-        eval_locals.update(context) # Context variables (e.g., function arguments) - these override self.current_state values
+
+    def _normalize_expression_result(self, result):
+        if isinstance(result, (sympy.logic.boolalg.BooleanTrue, sympy.logic.boolalg.BooleanFalse)):
+            return bool(result)
+        if isinstance(result, sympy.Number):
+            return float(result)
+        if isinstance(result, (bool, np.bool_)):
+            return bool(result)
+        if isinstance(result, (int, np.integer, np.floating)):
+            return float(result)
+        return result
+
+    def _evaluate_expression(self, expression: Union[str, ASTNode], context: Dict[str, Any]):
+        self._debug_print(f"DEBUG: _evaluate_expression called for: {{expression}} (type: {{type(expression)}})")
+        expression_str = self._expression_to_eval_string(expression)
+        eval_globals = self._expression_eval_globals()
+        eval_locals = dict(self.current_state)
+        eval_locals.update(context)
 
         try:
             result = eval(expression_str, eval_globals, eval_locals)
-            
-            # Convert SymPy boolean results to Python booleans
-            if isinstance(result, (sympy.logic.boolalg.BooleanTrue, sympy.logic.boolalg.BooleanFalse)):
-                return bool(result)
-            # Convert SymPy numbers to Python floats
-            if isinstance(result, sympy.Number):
-                return float(result)
-            # Ensure Python booleans are returned as bool
-            if isinstance(result, (bool, np.bool_)):
-                return bool(result)
-            # Ensure Python numbers are returned as float
-            if isinstance(result, (int, np.integer, np.floating)):
-                return float(result)
-
-            return result
+            return self._normalize_expression_result(result)
         except NameError as ne:
             missing_name = str(ne).split("'")[1]
             raise RuntimeError(f"NameError: '{{missing_name}}' not found when evaluating expression '{{expression_str}}'. "

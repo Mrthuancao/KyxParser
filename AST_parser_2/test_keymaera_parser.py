@@ -23,6 +23,39 @@ from ast_config import (
 
 class TestKeYmaeraParser(unittest.TestCase):
 
+    def test_expression_evaluation_supports_context_ast_and_numeric_results(self):
+        model_text = '''
+        Theorem "expression evaluation"
+        Definitions
+            Real ep = 0.1;
+        End.
+        ProgramVariables
+            Real ar;
+            Real x;
+        End.
+        Problem
+            ar = 0 & x = 0 -> [{x' = ar}] true
+        End.
+        '''
+        model = KeYmaeraParser(model_text).parse()
+        code = GymnasiumEnvironmentGenerator('ExpressionTest').generate_environment_code(model)
+        namespace = {'__name__': 'expression_evaluation_test'}
+        exec(compile(code, '<expression-evaluation>', 'exec'), namespace)
+        env = namespace['KeYmaeraGymEnv']()
+        self.addCleanup(env.close)
+        env.current_state['x'] = 2.0
+
+        self.assertEqual(env._evaluate_expression('x + 1', {'x': 4.0}), 5.0)
+        self.assertEqual(env._evaluate_expression(VarRef('x'), {'x': 4.0}), 2.0)
+        self.assertTrue(env._evaluate_expression(Comparison('>', VarRef('x'), Literal(1)), {}))
+        self.assertIs(env._evaluate_expression('np.bool_(True)', {}), True)
+        self.assertIsInstance(env._evaluate_expression('np.int64(3)', {}), float)
+        self.assertEqual(env._evaluate_expression('sympy.Rational(1, 2)', {}), 0.5)
+        with self.assertRaisesRegex(ValueError, 'Unsupported AST node type'):
+            env._evaluate_expression(ASTNode(), {})
+        with self.assertRaisesRegex(RuntimeError, 'Error evaluating expression'):
+            env._evaluate_expression('1 / 0', {})
+
     def test_generic_action_and_observation_spaces_without_controller(self):
         model_text = '''
         Theorem "generic spaces"
