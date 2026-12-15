@@ -80,19 +80,7 @@ class KeYmaeraGymEnv(gym.Env):
         self._setup_constants()
         self._setup_functions() 
 
-        ep_value = None
-        # Check if 'ep' is a constant
-        ep_const_config = next((c for c in self.config['constants'] if c['name'] == 'ep'), None)
-        if ep_const_config:
-            # If it's a constant, its value is already in self.current_state from _setup_constants
-            ep_value = self.current_state['ep'] 
-        else: # Check if 'ep' is a function without arguments
-            ep_func_config = next((f for f in self.config['function_definitions'] if f['name'] == 'ep' and not f['args']), None)
-            if ep_func_config:
-                ep_value = self.user_defined_functions['ep']() # Call the generated _ep_impl method
-
-        if ep_value is not None:
-            self.time_step = ep_value
+        self._update_time_step_from_ep()
 
         self.control_flow_program_ast: Optional[HybridProgram] = None
         if self.config.get('control_flow_program_ast_json'):
@@ -340,6 +328,46 @@ class KeYmaeraGymEnv(gym.Env):
                     config[key] = override_value
         return config
 
+    def _numeric_constant_values(self, constants, excluded_names=()):
+        excluded_names = set(excluded_names)
+        values = {}
+        for constant in constants:
+            name = constant['name']
+            if name in excluded_names:
+                continue
+            try:
+                values[name] = float(constant['value'])
+            except (TypeError, ValueError):
+                continue
+        return values
+
+    def _add_constant_range_constraints(self, solver, ranged_constants, z3_symbols):
+        for constant in ranged_constants:
+            low = float(constant['lower_bound'])
+            high = float(constant['upper_bound'])
+            if low > high:
+                raise ValueError(
+                    f"Invalid @const range for {constant['name']}: [{low}, {high}]"
+                )
+            symbol = z3_symbols[constant['name']]
+            solver.add(symbol >= low, symbol <= high)
+
+    def _validate_constants_against_bounds(self, constant_values):
+        validation = z3.Solver()
+        validation.add(self._expr_to_z3(
+            'self._bounds_impl()', {}, constant_values
+        ))
+        result = validation.check()
+        if result == z3.unsat:
+            raise ValueError(
+                "Fixed @const values do not satisfy the model bounds() predicate."
+            )
+        if result != z3.sat:
+            raise RuntimeError(
+                "Z3 could not validate fixed constants against bounds(): "
+                f"{validation.reason_unknown()}"
+            )
+
     def _resolve_constants_with_solver(self):
         constants = self.config.get('constants', [])
         ranged_constants = [
@@ -358,50 +386,23 @@ class KeYmaeraGymEnv(gym.Env):
             constant['name']: z3.Real(constant['name'])
             for constant in ranged_constants
         }
-        fixed_constants_map = {}
-        for constant in constants:
-            name = constant['name']
-            if name in z3_symbols:
-                continue
-            try:
-                fixed_constants_map[name] = float(constant['value'])
-            except (TypeError, ValueError):
-                continue
+        fixed_constants_map = self._numeric_constant_values(
+            constants, z3_symbols
+        )
 
         solver = z3.Solver()
-        for constant in ranged_constants:
-            symbol = z3_symbols[constant['name']]
-            low = float(constant['lower_bound'])
-            high = float(constant['upper_bound'])
-            if low > high:
-                raise ValueError(
-                    f"Invalid @const range for {constant['name']}: [{low}, {high}]"
-                )
-            solver.add(symbol >= low, symbol <= high)
-
+        self._add_constant_range_constraints(
+            solver, ranged_constants, z3_symbols
+        )
         if has_bounds_predicate:
-            bounds_condition = self._expr_to_z3(
+            solver.add(self._expr_to_z3(
                 'self._bounds_impl()', z3_symbols, fixed_constants_map
-            )
-            solver.add(bounds_condition)
+            ))
 
         result = solver.check()
         if result == z3.unsat:
             if has_bounds_predicate:
-                fixed_validation = z3.Solver()
-                fixed_validation.add(self._expr_to_z3(
-                    'self._bounds_impl()', {}, fixed_constants_map
-                ))
-                fixed_result = fixed_validation.check()
-                if fixed_result == z3.unsat:
-                    raise ValueError(
-                        "Fixed @const values do not satisfy the model bounds() predicate."
-                    )
-                if fixed_result != z3.sat:
-                    raise RuntimeError(
-                        "Z3 could not validate fixed constants against bounds(): "
-                        f"{fixed_validation.reason_unknown()}"
-                    )
+                self._validate_constants_against_bounds(fixed_constants_map)
             constraint_description = (
                 "the @const ranges and model bounds() predicate"
                 if has_bounds_predicate else "the @const ranges"
@@ -422,70 +423,59 @@ class KeYmaeraGymEnv(gym.Env):
             constant['value'] = str(value)
 
         if has_bounds_predicate:
-            concrete_constants = {}
-            for constant in constants:
-                try:
-                    concrete_constants[constant['name']] = float(constant['value'])
-                except (TypeError, ValueError):
-                    continue
-            validation = z3.Solver()
-            validation.add(self._expr_to_z3(
-                'self._bounds_impl()', {}, concrete_constants
-            ))
-            validation_result = validation.check()
-            if validation_result == z3.unsat:
-                raise ValueError(
-                    "Fixed @const values do not satisfy the model bounds() predicate."
-                )
-            if validation_result != z3.sat:
-                raise RuntimeError(
-                    "Z3 could not validate fixed constants against bounds(): "
-                    f"{validation.reason_unknown()}"
-                )
+            concrete_constants = self._numeric_constant_values(constants)
+            self._validate_constants_against_bounds(concrete_constants)
 
     def _setup_spaces(self):
-        # Give the agent an opaque ID for a complete path through the control AST.
         if self.control_flow_program_ast:
-            num_choices = len(self.control_choice_paths)
-            
-            if num_choices > 0:
-                self.action_space_type = 'discrete'
-                self.action_space = spaces.Discrete(num_choices)
-                self.action_variable_names = ['control_choice']
-                self._debug_print(f"DEBUG: Action space set to Discrete({num_choices}) based on complete control paths.")
-            else:
-                raise ValueError("controlFunc is a Choice but no valid branches found.")
-        elif self.control_flow_program_ast:
-            # If controlFunc is present but not a Choice, it's a single, fixed discrete action.
-            # Or it could be a NondetAssignment, which is more complex.
-            # For now, if it's not a Choice, assume it's a single "action" that executes the HP.
-            self.action_space_type = 'discrete'
-            self.action_space = spaces.Discrete(1)
-            self.action_variable_names = ['control_choice']
-            self._debug_print(f"DEBUG: Action space set to Discrete(1) based on controlFunc (not a Choice).")
-        else: # Fallback to continuous if no controlFunc or it's not interpretable
-            self.action_space_type = self.config.get('action_space_type', 'continuous')
-            action_bounds = self.config.get('action_space_bounds', {})
+            self._setup_controller_action_space()
+        else:
+            self._setup_configured_action_space()
 
-            if self.action_space_type == 'continuous':
-                lows = []
-                highs = []
-                self.action_variable_names = []
-                for var_name, bounds in action_bounds.items():
-                    self.action_variable_names.append(var_name)
-                    lows.append(self._evaluate_expression(bounds['min'], {}))
-                    highs.append(self._evaluate_expression(bounds['max'], {}))
-                self.action_space = spaces.Box(low=np.array(lows, dtype=np.float32),
-                                               high=np.array(highs, dtype=np.float32),
-                                               dtype=np.float32)
-            elif self.action_space_type == 'discrete':
-                n = action_bounds.get('n', 1)
-                self.action_space = spaces.Discrete(n)
-                self.action_variable_names = [] # No specific variable names for generic discrete
-            else:
-                raise ValueError(f"Unsupported action space type: {self.action_space_type}")
+        self._setup_observation_space()
 
-        observation_space_type = self.config.get('observation_space_type', 'continuous')
+    def _setup_controller_action_space(self):
+        num_choices = len(self.control_choice_paths)
+        if num_choices < 1:
+            raise ValueError("controlFunc has no valid execution paths.")
+
+        self.action_space_type = 'discrete'
+        self.action_space = spaces.Discrete(num_choices)
+        self.action_variable_names = ['control_choice']
+        self._debug_print(
+            f"DEBUG: Action space set to Discrete({num_choices}) based on complete control paths."
+        )
+
+    def _setup_configured_action_space(self):
+        self.action_space_type = self.config.get('action_space_type', 'continuous')
+        action_bounds = self.config.get('action_space_bounds', {})
+
+        if self.action_space_type == 'continuous':
+            lows = []
+            highs = []
+            self.action_variable_names = []
+            for var_name, bounds in action_bounds.items():
+                self.action_variable_names.append(var_name)
+                lows.append(self._evaluate_expression(bounds['min'], {}))
+                highs.append(self._evaluate_expression(bounds['max'], {}))
+            self.action_space = spaces.Box(
+                low=np.array(lows, dtype=np.float32),
+                high=np.array(highs, dtype=np.float32),
+                dtype=np.float32,
+            )
+        elif self.action_space_type == 'discrete':
+            n = action_bounds.get('n', 1)
+            self.action_space = spaces.Discrete(n)
+            self.action_variable_names = []
+        else:
+            raise ValueError(
+                f"Unsupported action space type: {self.action_space_type}"
+            )
+
+    def _setup_observation_space(self):
+        observation_space_type = self.config.get(
+            'observation_space_type', 'continuous'
+        )
         observation_bounds = self.config.get('observation_space_bounds', {})
 
         if observation_space_type == 'continuous':
@@ -496,13 +486,17 @@ class KeYmaeraGymEnv(gym.Env):
                 self.observation_variable_names.append(var_name)
                 lows.append(self._evaluate_expression(bounds['min'], {}))
                 highs.append(self._evaluate_expression(bounds['max'], {}))
-            self.observation_space = spaces.Box(low=np.array(lows, dtype=np.float32),
-                                                high=np.array(highs, dtype=np.float32),
-                                                dtype=np.float32)
+            self.observation_space = spaces.Box(
+                low=np.array(lows, dtype=np.float32),
+                high=np.array(highs, dtype=np.float32),
+                dtype=np.float32,
+            )
         elif observation_space_type == 'discrete':
             raise NotImplementedError("Discrete observation space not yet supported.")
         else:
-            raise ValueError(f"Unsupported observation space type: {observation_space_type}")
+            raise ValueError(
+                f"Unsupported observation space type: {observation_space_type}"
+            )
 
     def _enumerate_control_choice_paths(self, node):
         if isinstance(node, HPBlock):
@@ -569,6 +563,18 @@ class KeYmaeraGymEnv(gym.Env):
         self.user_defined_functions['nearTargetSpeed'] = self._nearTargetSpeed_impl
 
 
+    def _update_time_step_from_ep(self):
+        ep_value = None
+        ep_const_config = next((c for c in self.config['constants'] if c['name'] == 'ep'), None)
+        if ep_const_config:
+            ep_value = self.current_state['ep']
+        else:
+            ep_func_config = next((f for f in self.config['function_definitions'] if f['name'] == 'ep' and not f['args']), None)
+            if ep_func_config:
+                ep_value = self.user_defined_functions['ep']()
+        if ep_value is not None:
+            self.time_step = ep_value
+
 
     def _setup_hybrid_program(self):
         ode_program_str = self.config['problem']['program']
@@ -578,37 +584,40 @@ class KeYmaeraGymEnv(gym.Env):
 
         self._debug_print(f"DEBUG: _setup_hybrid_program: ode_program_str = '{ode_program_str}'")
 
+        equations_str = self._extract_ode_equations(ode_program_str)
+        self._parse_ode_equations(equations_str)
+
+    def _extract_ode_equations(self, ode_program_str):
         if ode_program_str.startswith('(') and ode_program_str.endswith(')'):
             ode_program_str = ode_program_str[1:-1]
 
         self._debug_print(f"DEBUG: _setup_hybrid_program: ode_program_str after paren removal = '{ode_program_str}'")
 
-        # Split using the new distinct separator
         parts = ode_program_str.split('@@@DOMAIN_CONSTRAINT@@@', 1)
-
         self._debug_print(f"DEBUG: _setup_hybrid_program: parts = {parts}")
 
-        equations_str = parts[0].strip() # Ensure no leading/trailing whitespace
+        equations_str = parts[0].strip()
         if len(parts) > 1:
             self.differential_domain_constraint = parts[1].strip()
 
         self._debug_print(f"DEBUG: _setup_hybrid_program: equations_str = '{equations_str}'")
         self._debug_print(f"DEBUG: _setup_hybrid_program: differential_domain_constraint = '{self.differential_domain_constraint}'")
 
+        return equations_str
+
+    def _parse_ode_equations(self, equations_str):
         equation_parts = [p.strip() for p in equations_str.split(',') if p.strip()]
         self._debug_print(f"DEBUG: _setup_hybrid_program: equation_parts (filtered) = {equation_parts}")
 
-        # Prepare sympy_locals for ODE parsing: symbols + symbolic functions
         ode_sympy_locals = {k: v for k, v in self.sympy_symbols.items()}
-        for func_name in self.user_defined_functions: # Iterate over names of user-defined functions
-            ode_sympy_locals[func_name] = sympy.Function(func_name) # Map to symbolic SymPy function
+        for func_name in self.user_defined_functions:
+            ode_sympy_locals[func_name] = sympy.Function(func_name)
 
         for eq_part in equation_parts:
             if "'" in eq_part and '=' in eq_part:
                 var_name_prime, expr = eq_part.split('=', 1)
                 var_name = var_name_prime.replace("'", "").strip()
                 expr = expr.strip()
-                # Use ode_sympy_locals for sympify of ODE expressions
                 self.differential_equations[var_name] = sympy.sympify(expr, locals=ode_sympy_locals)
                 self.differential_variables.append(var_name)
             else:
@@ -618,9 +627,7 @@ class KeYmaeraGymEnv(gym.Env):
             if var not in self.sympy_symbols:
                 self.sympy_symbols[var] = sympy.Symbol(var)
 
-    def _evaluate_expression(self, expression: Union[str, ASTNode], context: Dict[str, Any]):
-        self._debug_print(f"DEBUG: _evaluate_expression called for: {expression} (type: {type(expression)})")
-
+    def _expression_to_eval_string(self, expression: Union[str, ASTNode]):
         if isinstance(expression, ASTNode):
             if isinstance(expression, Term):
                 expression_str = self._term_to_python_eval_str_env(expression)
@@ -629,49 +636,47 @@ class KeYmaeraGymEnv(gym.Env):
             else:
                 raise ValueError(f"Unsupported AST node type for evaluation: {type(expression)}")
             self._debug_print(f"DEBUG: Converted AST to expression_str: '{expression_str}'")
-        else: # Assume it's already a string
-            expression_str = expression
+            return expression_str
+        return expression
 
-        # Prepare the execution environment for eval()
-        eval_globals = {
-            '__builtins__': None, # Restrict builtins for safety
+    def _expression_eval_globals(self):
+        return {
+            '__builtins__': None,
             'True': True, 'False': False, 'None': None,
-            'self': self, # Allow access to self for calling methods
-            'np': np, # Allow numpy functions
-            'math': math, # Allow math functions (e.g., for power `**`)
+            'self': self,
+            'np': np,
+            'math': math,
             'abs': abs, 'min': min, 'max': max,
             'float': float, 'int': int, 'bool': bool,
-            # Add sympy objects explicitly if any sympy constructs are still generated for eval
             'sympy': sympy,
             'Symbol': sympy.Symbol, 'Eq': sympy.Eq, 'Ne': sympy.Ne,
             'Gt': sympy.Gt, 'Lt': sympy.Lt, 'Ge': sympy.Ge, 'Le': sympy.Le,
             'And': sympy.And, 'Or': sympy.Or, 'Not': sympy.Not,
             'Implies': sympy.Implies, 'Equivalent': sympy.Equivalent,
-            'Function': sympy.Function, # Needed if symbolic functions are passed to eval
+            'Function': sympy.Function,
         }
-        
-        # Add current state variables and constants to locals
-        eval_locals = {}
-        eval_locals.update(self.current_state)
-        eval_locals.update(context) # Context variables (e.g., function arguments) - these override self.current_state values
+
+    def _normalize_expression_result(self, result):
+        if isinstance(result, (sympy.logic.boolalg.BooleanTrue, sympy.logic.boolalg.BooleanFalse)):
+            return bool(result)
+        if isinstance(result, sympy.Number):
+            return float(result)
+        if isinstance(result, (bool, np.bool_)):
+            return bool(result)
+        if isinstance(result, (int, np.integer, np.floating)):
+            return float(result)
+        return result
+
+    def _evaluate_expression(self, expression: Union[str, ASTNode], context: Dict[str, Any]):
+        self._debug_print(f"DEBUG: _evaluate_expression called for: {expression} (type: {type(expression)})")
+        expression_str = self._expression_to_eval_string(expression)
+        eval_globals = self._expression_eval_globals()
+        eval_locals = dict(self.current_state)
+        eval_locals.update(context)
 
         try:
             result = eval(expression_str, eval_globals, eval_locals)
-            
-            # Convert SymPy boolean results to Python booleans
-            if isinstance(result, (sympy.logic.boolalg.BooleanTrue, sympy.logic.boolalg.BooleanFalse)):
-                return bool(result)
-            # Convert SymPy numbers to Python floats
-            if isinstance(result, sympy.Number):
-                return float(result)
-            # Ensure Python booleans are returned as bool
-            if isinstance(result, (bool, np.bool_)):
-                return bool(result)
-            # Ensure Python numbers are returned as float
-            if isinstance(result, (int, np.integer, np.floating)):
-                return float(result)
-
-            return result
+            return self._normalize_expression_result(result)
         except NameError as ne:
             missing_name = str(ne).split("'")[1]
             raise RuntimeError(f"NameError: '{missing_name}' not found when evaluating expression '{expression_str}'. "
@@ -680,47 +685,25 @@ class KeYmaeraGymEnv(gym.Env):
             raise RuntimeError(f"Error evaluating expression '{expression_str}': {e}")
 
     def _evaluate_sympy_function_calls(self, sympy_expr_node, current_subs):
-        # Helper function to evaluate symbolic function calls within a SymPy expression.
-        # This is necessary because user-defined functions are Python callables, not SymPy's built-in functions.
-        # Base case 1: If it's a number (sympy.Float or sympy.Integer), return its Python float value.
-        # This handles direct numerical constants.
         if isinstance(sympy_expr_node, (sympy.Float, sympy.Integer)):
             return float(sympy_expr_node)
 
-        # Base case 2: If it's a simple sympy.Symbol, substitute its value directly.
-        # This must come BEFORE the `hasattr(sympy_expr_node, 'args')` check to prevent the Symbol() TypeError.
         if isinstance(sympy_expr_node, sympy.Symbol):
-            # If the symbol has a numerical value in the substitution dictionary, use it.
-            if sympy_expr_node in current_subs:
-                return current_subs[sympy_expr_node]
-            # If not in subs_dict, it means it's a symbol that should remain symbolic.
-            # In contexts like ODE evaluation, all variables should ideally be numerical at this point.
-            # Returning the symbol itself might lead to further errors if the solver expects only numbers.
-            return sympy_expr_node
+            return current_subs.get(sympy_expr_node, sympy_expr_node)
 
-        # If it's a SymPy Function and its name matches a user-defined function
-        if isinstance(sympy_expr_node, sympy.Function) and str(sympy_expr_node.func) in self.user_defined_functions:
-            func_name = str(sympy_expr_node.func)
-            # Recursively evaluate arguments before calling the Python function
-            evaluated_args = [self._evaluate_sympy_function_calls(arg, current_subs) for arg in sympy_expr_node.args]
-            # Call the actual Python implementation method (which uses _evaluate_expression)
-            # self.user_defined_functions stores the bound methods, so no need to pass 'self' explicitly.
-            return self.user_defined_functions[func_name](*evaluated_args) 
-        
-        # Recursively apply to arguments of other SymPy expressions (e.g., Add, Mul, Pow, etc.)
-        # This check should come after handling specific base types like Symbol, Float, Integer.
-        if hasattr(sympy_expr_node, 'args'): # Check if it's a SymPy expression with arguments
-            # Create a new expression with evaluated arguments
-            return sympy_expr_node.func(*[self._evaluate_sympy_function_calls(arg, current_subs) for arg in sympy_expr_node.args])
-        
-        # Fallback: If it's none of the above (e.g., a Python literal like an int/float that wasn't part of a SymPy expression,
-        # or a SymPy object that doesn't have args and wasn't caught by earlier checks like sympy.Number),
-        # attempt a final substitution or just return the node.
-        # The original `sympy_expr_node.subs(current_subs)` is generally robust for SymPy objects.
+        if hasattr(sympy_expr_node, 'args'):
+            function = sympy_expr_node.func
+            if isinstance(sympy_expr_node, sympy.Function):
+                function = self.user_defined_functions.get(str(function), function)
+            evaluated_args = [
+                self._evaluate_sympy_function_calls(arg, current_subs)
+                for arg in sympy_expr_node.args
+            ]
+            return function(*evaluated_args)
+
         try:
             return sympy_expr_node.subs(current_subs)
         except AttributeError:
-            # If it's a pure Python object that doesn't have a .subs method, return it as is.
             return sympy_expr_node
 
     def _simulation_domain_comparisons(self, formula):
@@ -750,27 +733,75 @@ class KeYmaeraGymEnv(gym.Env):
             )
         return [choice]
 
+    def _snap_simulation_domain_boundaries(self, domain_constraint, tolerance):
+        for comparison in self._simulation_domain_comparisons(domain_constraint):
+            if not isinstance(comparison.left, VarRef) and not isinstance(
+                comparison.right, VarRef
+            ):
+                continue
+            left_value = float(self._evaluate_expression(comparison.left, self.current_state))
+            right_value = float(self._evaluate_expression(comparison.right, self.current_state))
+            if abs(left_value - right_value) > tolerance:
+                continue
+            if isinstance(comparison.left, VarRef):
+                self.current_state[comparison.left.name] = right_value
+            else:
+                self.current_state[comparison.right.name] = left_value
+
+    def _simulation_ode_boundary_events(
+        self, domain_constraint, tolerance, state_at, evaluate_at_state
+    ):
+        events = []
+        comparisons = []
+        if domain_constraint is None:
+            return events, comparisons
+
+        for comparison in self._simulation_domain_comparisons(domain_constraint):
+            if comparison.op not in ('<', '<=', '>', '>='):
+                continue
+
+            def boundary(_time, values, comparison=comparison):
+                state = state_at(values)
+                left = self._compile_simulation_term(comparison.left)
+                right = self._compile_simulation_term(comparison.right)
+                boundary_value = float(
+                    evaluate_at_state(left, state)
+                    - evaluate_at_state(right, state)
+                )
+                if _time == 0.0 and abs(boundary_value) <= tolerance:
+                    crossing_direction = 1 if comparison.op in ('<', '<=') else -1
+                    event_epsilon = max(1e-12, self.ode_solver_tolerance * 1e-3)
+                    return -crossing_direction * event_epsilon
+                return boundary_value
+
+            boundary.terminal = True
+            boundary.direction = 1 if comparison.op in ('<', '<=') else -1
+            events.append(boundary)
+            comparisons.append(comparison)
+        return events, comparisons
+
+    def _apply_simulation_ode_boundaries(self, event_comparisons, event_times):
+        for comparison, times in zip(event_comparisons, event_times):
+            if not len(times):
+                continue
+            if isinstance(comparison.left, VarRef):
+                self.current_state[comparison.left.name] = self._evaluate_expression(
+                    comparison.right, self.current_state
+                )
+            elif isinstance(comparison.right, VarRef):
+                self.current_state[comparison.right.name] = self._evaluate_expression(
+                    comparison.left, self.current_state
+                )
+
     def _integrate_simulation_ode(self, ode):
         if ode.domain_constraint is not None and not self._evaluate_expression(
             ode.domain_constraint, self.current_state
         ):
             return False
 
+        snap_tolerance = max(1e-9, self.ode_solver_tolerance * 10)
         if ode.domain_constraint is not None:
-            snap_tolerance = max(1e-9, self.ode_solver_tolerance * 10)
-            for comparison in self._simulation_domain_comparisons(ode.domain_constraint):
-                if not isinstance(comparison.left, VarRef) and not isinstance(
-                    comparison.right, VarRef
-                ):
-                    continue
-                left_value = float(self._evaluate_expression(comparison.left, self.current_state))
-                right_value = float(self._evaluate_expression(comparison.right, self.current_state))
-                if abs(left_value - right_value) > snap_tolerance:
-                    continue
-                if isinstance(comparison.left, VarRef):
-                    self.current_state[comparison.left.name] = right_value
-                else:
-                    self.current_state[comparison.right.name] = left_value
+            self._snap_simulation_domain_boundaries(ode.domain_constraint, snap_tolerance)
 
         variables = [equation.var.name for equation in ode.equations]
         initial_values = [float(self.current_state[name]) for name in variables]
@@ -811,35 +842,9 @@ class KeYmaeraGymEnv(gym.Env):
                 for code in derivative_codes
             ]
 
-        events = []
-        event_comparisons = []
-        if ode.domain_constraint is not None:
-            for comparison in self._simulation_domain_comparisons(ode.domain_constraint):
-                if comparison.op not in ('<', '<=', '>', '>='):
-                    continue
-
-                def boundary(_time, values, comparison=comparison):
-                    state = state_at(values)
-                    left = self._compile_simulation_term(comparison.left)
-                    right = self._compile_simulation_term(comparison.right)
-                    boundary_value = float(
-                        evaluate_at_state(left, state)
-                        - evaluate_at_state(right, state)
-                    )
-                    if _time == 0.0 and abs(boundary_value) <= snap_tolerance:
-                        crossing_direction = (
-                            1 if comparison.op in ('<', '<=') else -1
-                        )
-                        event_epsilon = max(
-                            1e-12, self.ode_solver_tolerance * 1e-3
-                        )
-                        return -crossing_direction * event_epsilon
-                    return boundary_value
-
-                boundary.terminal = True
-                boundary.direction = 1 if comparison.op in ('<', '<=') else -1
-                events.append(boundary)
-                event_comparisons.append(comparison)
+        events, event_comparisons = self._simulation_ode_boundary_events(
+            ode.domain_constraint, snap_tolerance, state_at, evaluate_at_state
+        )
 
         solution = solve_ivp(
             derivatives,
@@ -855,17 +860,8 @@ class KeYmaeraGymEnv(gym.Env):
             raise RuntimeError(f"Hybrid-program ODE integration failed: {solution.message}")
 
         self.current_state.update(zip(variables, solution.y[:, -1]))
-        for comparison, event_times in zip(event_comparisons, solution.t_events):
-            if not len(event_times):
-                continue
-            if isinstance(comparison.left, VarRef):
-                self.current_state[comparison.left.name] = self._evaluate_expression(
-                    comparison.right, self.current_state
-                )
-            elif isinstance(comparison.right, VarRef):
-                self.current_state[comparison.right.name] = self._evaluate_expression(
-                    comparison.left, self.current_state
-                )
+        if solution.t_events is not None:
+            self._apply_simulation_ode_boundaries(event_comparisons, solution.t_events)
         self.simulation_elapsed_time += float(solution.t[-1])
         if ode.domain_constraint is not None:
             final_state = dict(self.current_state)
@@ -874,6 +870,16 @@ class KeYmaeraGymEnv(gym.Env):
                     "Hybrid-program ODE integration ended outside its evolution domain."
                 )
         return True
+
+    def _execute_simulation_choice(self, program, probe):
+        enabled_branches = [
+            branch for branch in self._flatten_simulation_choice(program)
+            if self._simulation_program_is_enabled(branch)
+        ]
+        if not enabled_branches:
+            return False
+        selected = int(self.np_random.integers(len(enabled_branches)))
+        return self._execute_simulation_program(enabled_branches[selected], probe)
 
     def _execute_simulation_program(self, program, probe=False):
         if isinstance(program, HPBlock):
@@ -884,19 +890,7 @@ class KeYmaeraGymEnv(gym.Env):
                     return False
             return True
         if isinstance(program, Choice):
-            enabled_branches = []
-            for branch in self._flatten_simulation_choice(program):
-                saved_state = copy.deepcopy(self.current_state)
-                try:
-                    if self._execute_simulation_program(branch, probe=True):
-                        enabled_branches.append(branch)
-                finally:
-                    self.current_state.clear()
-                    self.current_state.update(saved_state)
-            if not enabled_branches:
-                return False
-            selected = int(self.np_random.integers(len(enabled_branches)))
-            return self._execute_simulation_program(enabled_branches[selected], probe)
+            return self._execute_simulation_choice(program, probe)
         if isinstance(program, Test):
             return bool(self._evaluate_expression(program.condition, self.current_state))
         if isinstance(program, Assignment):
@@ -956,42 +950,31 @@ class KeYmaeraGymEnv(gym.Env):
             self.current_state.clear()
             self.current_state.update(saved_state)
 
-    def _step_modal_simulation(self, action):
-        if not self.action_space.contains(action):
-            raise ValueError(f"Invalid modal simulation action: {action}")
+    def _execute_modal_step(self, action):
         original_state = copy.deepcopy(self.current_state)
         control_action = None
-        terminated = False
-        termination_reason = None
-        control_flow_info = None
+        control_status = None
         if self.control_flow_program_ast is not None:
             control_action = int(np.asarray(action).reshape(-1)[0])
             control_status = self._execute_control_flow(control_action)
             if control_status["terminated"]:
                 self.current_state.clear()
                 self.current_state.update(original_state)
-                terminated = True
-                termination_reason = f"control_flow:{control_status['info']}"
-                control_flow_info = control_status["info"]
-        if not terminated:
-            try:
-                executed = self._execute_simulation_program(self.simulation_step_ast)
-            except Exception:
-                self.current_state.clear()
-                self.current_state.update(original_state)
-                raise
-            if not executed:
-                self.current_state.clear()
-                self.current_state.update(original_state)
-                terminated = True
-                termination_reason = "no_enabled_hybrid_program_execution"
+                return control_action, control_status, f"control_flow:{control_status['info']}"
 
-        reward = sum(
-            float(self._evaluate_expression(term, self.current_state))
-            for term in self.config.get('simulation_reward_terms', [])
-        )
-        if control_flow_info is not None:
-            reward += float(control_status["reward_delta"])
+        try:
+            executed = self._execute_simulation_program(self.simulation_step_ast)
+        except Exception:
+            self.current_state.clear()
+            self.current_state.update(original_state)
+            raise
+        if not executed:
+            self.current_state.clear()
+            self.current_state.update(original_state)
+            return control_action, control_status, "no_enabled_hybrid_program_execution"
+        return control_action, control_status, None
+
+    def _apply_modal_annotations(self, terminated, termination_reason):
         truncated = False
         annotation_status = None
         for rule in self.config.get('simulation_predicate_rules', []):
@@ -1010,6 +993,27 @@ class KeYmaeraGymEnv(gym.Env):
                 truncated = True
                 annotation_status = status if status != 'none' else annotation_status
                 termination_reason = f"annotation:{rule['kind']}_{action_key[3:]}"
+        return terminated, truncated, termination_reason, annotation_status
+
+    def _step_modal_simulation(self, action):
+        if not self.action_space.contains(action):
+            raise ValueError(f"Invalid modal simulation action: {action}")
+        control_action, control_status, termination_reason = self._execute_modal_step(action)
+        terminated = termination_reason is not None
+        control_flow_info = (
+            control_status["info"]
+            if control_status is not None and control_status["terminated"]
+            else None
+        )
+        reward = sum(
+            float(self._evaluate_expression(term, self.current_state))
+            for term in self.config.get('simulation_reward_terms', [])
+        )
+        if control_flow_info is not None:
+            reward += float(control_status["reward_delta"])
+        terminated, truncated, termination_reason, annotation_status = (
+            self._apply_modal_annotations(terminated, termination_reason)
+        )
 
         self.current_step_count += 1
         truncated = truncated or self.current_step_count >= self.max_episode_steps
@@ -1032,71 +1036,26 @@ class KeYmaeraGymEnv(gym.Env):
         return observation, reward, terminated, truncated, info
 
     def _get_ode_system(self, t_ode, y):
-        # Map y (from solver) back to named variables
-        state_map = {var: y[i] for i, var in enumerate(self.differential_variables)}
-        
-        # Update current_state for evaluation context, but only for ODE variables
-        # The full current_state is updated after the ODE step
         temp_state = copy.copy(self.current_state)
-        temp_state.update(state_map)
-        
-        # Add current ODE solver time 't_ode' to context for ODEs that depend on it
-        # This 't_ode' corresponds to the dL variable 't' (time elapsed in current control step)
-        temp_state['t'] = t_ode 
+        temp_state.update({
+            var: y[i] for i, var in enumerate(self.differential_variables)
+        })
+        temp_state['t'] = t_ode
+        substitutions = {
+            self.sympy_symbols[name]: value
+            for name, value in temp_state.items()
+            if name in self.sympy_symbols
+        }
+        return [
+            float(self._evaluate_sympy_function_calls(
+                self.differential_equations[var_name], substitutions
+            ))
+            for var_name in self.differential_variables
+        ]
 
-        # Helper function to evaluate symbolic function calls within a SymPy expression
-        # This is necessary because user-defined functions are Python callables, not SymPy's built-in functions.
-        def evaluate_sympy_function_calls_for_ode(sympy_expr_node, current_subs):
-            if isinstance(sympy_expr_node, sympy.Function) and str(sympy_expr_node.func) in self.user_defined_functions:
-                func_name = str(sympy_expr_node.func)
-                evaluated_args = [evaluate_sympy_function_calls_for_ode(arg, current_subs) for arg in sympy_expr_node.args]
-                # self.user_defined_functions stores the bound methods, so no need to pass 'self' explicitly.
-                return self.user_defined_functions[func_name](*evaluated_args) 
-            
-            # Recursively apply to arguments of other SymPy expressions
-            if hasattr(sympy_expr_node, 'args'): # Check if it's a SymPy expression with arguments
-                # Create a new expression with evaluated arguments
-                return sympy_expr_node.func(*[evaluate_sympy_function_calls_for_ode(arg, current_subs) for arg in sympy_expr_node.args])
-            
-            # If it's a simple symbol or literal, substitute its value
-            return sympy_expr_node.subs(current_subs)
-
-        # Evaluate differential equations
-        derivs = []
-        for var_name in self.differential_variables:
-            expr = self.differential_equations[var_name] # This is already a SymPy expression
-            
-            # Create a substitution dictionary from temp_state and sympy_symbols
-            subs_dict = {self.sympy_symbols[k]: v for k, v in temp_state.items() if k in self.sympy_symbols}
-            
-            # Evaluate the ODE expression, handling symbolic function calls
-            evaluated_ode_expr = self._evaluate_sympy_function_calls(expr, subs_dict)
-            
-            # The result should now be a numerical value or a simple SymPy expression
-            # that can be converted to float.
-            derivs.append(float(evaluated_ode_expr))
-        return derivs
-
-    def _run_continuous_dynamics(self, action_to_apply):
-        self.last_dynamics_failure_reason = None
-        # Apply action to relevant variables before ODE integration
-        # This block is now only relevant if action_space_type is 'continuous'
-        # and controlFunc is NOT being used to set variables.
-        # If controlFunc is active, the variables like 'ar' are already set in self.current_state.
-        if self.action_space_type == 'continuous' and self.action_variable_names:
-            for i, var_name in enumerate(self.action_variable_names):
-                self.current_state[var_name] = action_to_apply[i]
-
-        # The dL model resets its local clock before each control-cycle flow.
-        self.current_state['t'] = 0.0
-        
-        # Update dL 'T' (global time remaining) is handled by ODE `T' = -1`
-
-        # Prepare initial state for ODE solver
-        y0 = [self.current_state[var] for var in self.differential_variables]
-        
-        t_span = (0, self.time_step) # Integrate over the control time step 'ep'
-
+    def _continuous_domain_expression(self):
+        if not self.differential_domain_constraint:
+            return None
         ode_sympy_locals = {k: v for k, v in self.sympy_symbols.items()}
         ode_sympy_locals.update({
             'sympy': sympy,
@@ -1109,50 +1068,33 @@ class KeYmaeraGymEnv(gym.Env):
         })
         for func_name in self.user_defined_functions:
             ode_sympy_locals[func_name] = sympy.Function(func_name)
+        return sympy.sympify(
+            self.differential_domain_constraint, locals=ode_sympy_locals
+        )
 
-        constraint_sympy_expr = None
-        domain_comparisons = None
-        if self.differential_domain_constraint:
-            constraint_sympy_expr = sympy.sympify(
-                self.differential_domain_constraint,
-                locals=ode_sympy_locals,
-            )
-
-            def extract_domain_comparisons(expression):
-                if isinstance(expression, sympy.core.relational.Relational):
-                    if expression.rel_op in ('<', '<=', '>', '>='):
-                        return [expression]
+    def _continuous_domain_comparisons(self, expression):
+        if isinstance(expression, sympy.core.relational.Relational):
+            return [expression] if expression.rel_op in ('<', '<=', '>', '>=') else None
+        if expression is sympy.true:
+            return []
+        if isinstance(expression, sympy.And):
+            comparisons = []
+            for child in expression.args:
+                child_comparisons = self._continuous_domain_comparisons(child)
+                if child_comparisons is None:
                     return None
-                if expression is sympy.true:
-                    return []
-                if isinstance(expression, sympy.And):
-                    comparisons = []
-                    for child in expression.args:
-                        child_comparisons = extract_domain_comparisons(child)
-                        if child_comparisons is None:
-                            return None
-                        comparisons.extend(child_comparisons)
-                    return comparisons
-                return None
+                comparisons.extend(child_comparisons)
+            return comparisons
+        return None
 
-            domain_comparisons = extract_domain_comparisons(
-                constraint_sympy_expr
-            )
-            initial_subs = {
-                self.sympy_symbols[name]: value
-                for name, value in self.current_state.items()
-                if name in self.sympy_symbols
-            }
-            if not bool(self._evaluate_sympy_function_calls(
-                constraint_sympy_expr, initial_subs
-            )):
-                print(
-                    "Differential domain constraint is false at the start "
-                    f"of integration: {self.differential_domain_constraint}"
-                )
-                self.last_dynamics_failure_reason = "ode_domain_violation"
-                return True
+    def _continuous_state_substitutions(self, state):
+        return {
+            self.sympy_symbols[name]: value
+            for name, value in state.items()
+            if name in self.sympy_symbols
+        }
 
+    def _continuous_boundary_events(self, domain_comparisons, initial_subs):
         events = []
         event_comparisons = []
         if domain_comparisons is not None:
@@ -1182,11 +1124,7 @@ class KeYmaeraGymEnv(gym.Env):
                 ):
                     state = dict(self.current_state)
                     state.update(zip(self.differential_variables, values))
-                    substitutions = {
-                        self.sympy_symbols[name]: value
-                        for name, value in state.items()
-                        if name in self.sympy_symbols
-                    }
+                    substitutions = self._continuous_state_substitutions(state)
                     boundary_value = float(
                         self._evaluate_sympy_function_calls(
                             comparison.lhs, substitutions
@@ -1206,36 +1144,16 @@ class KeYmaeraGymEnv(gym.Env):
                 boundary.direction = 1 if exits_toward_positive else -1
                 events.append(boundary)
                 event_comparisons.append(comparison)
-        elif constraint_sympy_expr is not None:
-            self._debug_print(
-                "Evolution-domain event stopping only supports conjunctions "
-                "of inequalities; the final-state domain check remains active."
-            )
+        return events, event_comparisons
 
-        sol = solve_ivp(
-            self._get_ode_system,
-            t_span,
-            y0,
-            method=self.ode_solver_method,
-            max_step=self.ode_solver_step_size,
-            rtol=self.ode_solver_tolerance,
-            atol=self.ode_solver_tolerance,
-            events=events or None,
-        )
-
-        if sol.status >= 0: # Success or a terminal evolution-domain event
-            # Update state with the last point from the solver
-            for i, var_name in enumerate(self.differential_variables):
-                self.current_state[var_name] = sol.y[i, -1]
-
+    def _apply_continuous_solution(self, sol, event_comparisons):
+        for i, var_name in enumerate(self.differential_variables):
+            self.current_state[var_name] = sol.y[i, -1]
+        if sol.t_events is not None:
             for comparison, event_times in zip(event_comparisons, sol.t_events):
                 if not len(event_times):
                     continue
-                substitutions = {
-                    self.sympy_symbols[name]: value
-                    for name, value in self.current_state.items()
-                    if name in self.sympy_symbols
-                }
+                substitutions = self._continuous_state_substitutions(self.current_state)
                 if (
                     isinstance(comparison.lhs, sympy.Symbol)
                     and str(comparison.lhs) in self.differential_variables
@@ -1254,32 +1172,63 @@ class KeYmaeraGymEnv(gym.Env):
                             comparison.lhs, substitutions
                         )
                     )
+        self.current_state['t'] = sol.t[-1]
 
-            # The solver time is the elapsed dL time, including early domain stops.
-            self.current_state['t'] = sol.t[-1]
+    def _run_continuous_dynamics(self, action_to_apply):
+        self.last_dynamics_failure_reason = None
+        if self.action_space_type == 'continuous' and self.action_variable_names:
+            for i, var_name in enumerate(self.action_variable_names):
+                self.current_state[var_name] = action_to_apply[i]
+        self.current_state['t'] = 0.0
+        y0 = [self.current_state[var] for var in self.differential_variables]
 
-            if constraint_sympy_expr is not None:
-                concrete_subs = {
-                    self.sympy_symbols[name]: value
-                    for name, value in self.current_state.items()
-                    if name in self.sympy_symbols
-                }
-                constraint_met = self._evaluate_sympy_function_calls(
-                    constraint_sympy_expr, concrete_subs
+        constraint = self._continuous_domain_expression()
+        domain_comparisons = None
+        initial_subs = self._continuous_state_substitutions(self.current_state)
+        if constraint is not None:
+            domain_comparisons = self._continuous_domain_comparisons(constraint)
+            if not bool(self._evaluate_sympy_function_calls(constraint, initial_subs)):
+                print(
+                    "Differential domain constraint is false at the start "
+                    f"of integration: {self.differential_domain_constraint}"
+                )
+                self.last_dynamics_failure_reason = "ode_domain_violation"
+                return True
+            if domain_comparisons is None:
+                self._debug_print(
+                    "Evolution-domain event stopping only supports conjunctions "
+                    "of inequalities; the final-state domain check remains active."
                 )
 
-                if not bool(constraint_met): # Convert SymPy boolean to Python bool
-                    print(f"Differential domain constraint violated: {self.differential_domain_constraint}")
-                    self._debug_print(f"DEBUG: _run_continuous_dynamics returning True due to domain violation.")
-                    self.last_dynamics_failure_reason = "ode_domain_violation"
-                    return True # Indicate episode should terminate due to violation
-            self._debug_print(f"DEBUG: _run_continuous_dynamics returning False (solver success, no domain violation).")
-            return False # Indicate episode continues
-        else:
+        events, event_comparisons = self._continuous_boundary_events(
+            domain_comparisons, initial_subs
+        )
+        sol = solve_ivp(
+            self._get_ode_system,
+            (0, self.time_step),
+            y0,
+            method=self.ode_solver_method,
+            max_step=self.ode_solver_step_size,
+            rtol=self.ode_solver_tolerance,
+            atol=self.ode_solver_tolerance,
+            events=events or None,
+        )
+        if sol.status < 0:
             print(f"ODE solver failed: {sol.message}")
             self._debug_print(f"DEBUG: _run_continuous_dynamics returning True due to solver failure.")
             self.last_dynamics_failure_reason = "ode_solver_failure"
-            return True # Indicate episode should terminate
+            return True
+
+        self._apply_continuous_solution(sol, event_comparisons)
+        if constraint is not None:
+            concrete_subs = self._continuous_state_substitutions(self.current_state)
+            if not bool(self._evaluate_sympy_function_calls(constraint, concrete_subs)):
+                print(f"Differential domain constraint violated: {self.differential_domain_constraint}")
+                self._debug_print(f"DEBUG: _run_continuous_dynamics returning True due to domain violation.")
+                self.last_dynamics_failure_reason = "ode_domain_violation"
+                return True
+        self._debug_print(f"DEBUG: _run_continuous_dynamics returning False (solver success, no domain violation).")
+        return False
 
     def action_masks(self):
         """Boolean mask of controller choice paths whose guards hold in the current state."""
@@ -1291,7 +1240,7 @@ class KeYmaeraGymEnv(gym.Env):
             for index, path in enumerate(self.control_choice_paths):
                 self.current_state.clear()
                 self.current_state.update(saved_state)
-                result = self._execute_hp_node(self.control_flow_program_ast, path, [0])
+                result = self._execute_controller_node(self.control_flow_program_ast, path, [0])
                 mask[index] = not result["terminated"]
         finally:
             self.current_state.clear()
@@ -1336,14 +1285,72 @@ class KeYmaeraGymEnv(gym.Env):
 
         self._debug_print(f"DEBUG: Executing complete control path {path_index}.")
         cursor = [0]
-        return self._execute_hp_node(
+        return self._execute_controller_node(
             self.control_flow_program_ast,
             self.control_choice_paths[path_index],
             cursor,
         )
 
-    # TODO: Change the function name to _execute_controller_node because it specifically executes the controller's hybrid program node
-    def _execute_hp_node(
+    def _execute_controller_sequence(self, program, choice_path, choice_cursor):
+        status = {"terminated": False, "reward_delta": 0.0, "info": ""}
+        for child in program.programs:
+            sub_status = self._execute_controller_node(child, choice_path, choice_cursor)
+            status["terminated"] = status["terminated"] or sub_status["terminated"]
+            status["reward_delta"] += sub_status["reward_delta"]
+            if status["terminated"]:
+                status["info"] = sub_status["info"] or "sequence_terminated"
+                break
+        return status
+
+    def _execute_controller_choice(self, program, choice_path, choice_cursor):
+        if choice_cursor[0] >= len(choice_path):
+            return {
+                "terminated": True,
+                "reward_delta": -100.0,
+                "info": "invalid_control_choice_path",
+            }
+        branch = program.left if choice_path[choice_cursor[0]] == 0 else program.right
+        choice_cursor[0] += 1
+        return self._execute_controller_node(branch, choice_path, choice_cursor)
+
+    def _execute_controller_test(self, program):
+        test_handler = getattr(self, '_controller_test_handler', None)
+        if test_handler is None:
+            condition_met = self._evaluate_expression(program.condition, self.current_state)
+        else:
+            test_override = test_handler(program.condition)
+            condition_met = (
+                bool(test_override)
+                if test_override is not None
+                else self._evaluate_expression(program.condition, self.current_state)
+            )
+        if not condition_met:
+            self._debug_print(f"DEBUG: Test condition '{program.condition._repr_indented(0)}' failed. Terminating.")
+            return {"terminated": True, "reward_delta": -100.0, "info": "test_condition_failed"}
+        return {"terminated": False, "reward_delta": 0.0, "info": ""}
+
+    def _execute_controller_assignment(self, program):
+        status = {"terminated": False, "reward_delta": 0.0, "info": ""}
+        var_name = program.var.name
+        if isinstance(program, NondetAssignment):
+            handler = getattr(self, '_nondeterministic_assignment_handler', None)
+            if handler is not None:
+                self.current_state[var_name] = float(handler(var_name))
+                return status
+            self._debug_print(f"ERROR: Nondeterministic assignment '{var_name} := *' not yet fully supported. Defaulting to 0.0.")
+            self.current_state[var_name] = 0.0
+            status["info"] = "nondet_assignment_defaulted"
+            return status
+
+        expr_value = self._evaluate_expression(program.expr, self.current_state)
+        handler = getattr(self, '_assignment_handler', None)
+        if handler is not None:
+            expr_value = handler(var_name, expr_value)
+        self.current_state[var_name] = expr_value
+        self._debug_print(f"DEBUG: Assignment: {var_name} := {expr_value}")
+        return status
+
+    def _execute_controller_node(
         self,
         hp_node: HybridProgram,
         choice_path=(),
@@ -1353,81 +1360,29 @@ class KeYmaeraGymEnv(gym.Env):
         Recursively executes a hybrid program node.
         Returns execution status, potentially modifying self.current_state.
         """
-        status = {"terminated": False, "reward_delta": 0.0, "info": ""}
         if choice_cursor is None:
             choice_cursor = [0]
 
         if isinstance(hp_node, HPBlock):
-            # Execute the program inside the block
-            return self._execute_hp_node(hp_node.program, choice_path, choice_cursor)
+            return self._execute_controller_node(hp_node.program, choice_path, choice_cursor)
         
         elif isinstance(hp_node, Sequence):
-            for program in hp_node.programs:
-                sub_status = self._execute_hp_node(program, choice_path, choice_cursor)
-                status["terminated"] = status["terminated"] or sub_status["terminated"]
-                status["reward_delta"] += sub_status["reward_delta"]
-                if status["terminated"]: # If any part of sequence terminates, the whole sequence terminates
-                    status["info"] = sub_status["info"] or "sequence_terminated"
-                    break
-            return status
+            return self._execute_controller_sequence(hp_node, choice_path, choice_cursor)
 
         elif isinstance(hp_node, Choice):
-            if choice_cursor[0] >= len(choice_path):
-                status.update(
-                    terminated=True,
-                    reward_delta=-100.0,
-                    info="invalid_control_choice_path",
-                )
-                return status
-            branch = hp_node.left if choice_path[choice_cursor[0]] == 0 else hp_node.right
-            choice_cursor[0] += 1
-            return self._execute_hp_node(branch, choice_path, choice_cursor)
+            return self._execute_controller_choice(hp_node, choice_path, choice_cursor)
         
         elif isinstance(hp_node, Test):
-            test_handler = getattr(self, '_controller_test_handler', None)
-            if test_handler is None:
-                condition_met = self._evaluate_expression(hp_node.condition, self.current_state)
-            else:
-                test_override = test_handler(hp_node.condition)
-                condition_met = (
-                    bool(test_override)
-                    if test_override is not None
-                    else self._evaluate_expression(hp_node.condition, self.current_state)
-                )
-            if not condition_met:
-                self._debug_print(f"DEBUG: Test condition '{hp_node.condition._repr_indented(0)}' failed. Terminating.")
-                status["terminated"] = True
-                status["reward_delta"] = -100.0 # Penalty for failing a test
-                status["info"] = "test_condition_failed"
-            return status
+            return self._execute_controller_test(hp_node)
 
-        elif isinstance(hp_node, Assignment):
-            var_name = hp_node.var.name
-            expr_value = self._evaluate_expression(hp_node.expr, self.current_state)
-            handler = getattr(self, '_assignment_handler', None)
-            if handler is not None:
-                expr_value = handler(var_name, expr_value)
-            self.current_state[var_name] = expr_value
-            self._debug_print(f"DEBUG: Assignment: {var_name} := {expr_value}")
-            return status
-
-        elif isinstance(hp_node, NondetAssignment):
-            handler = getattr(self, '_nondeterministic_assignment_handler', None)
-            if handler is not None:
-                self.current_state[hp_node.var.name] = float(handler(hp_node.var.name))
-                return status
-            # This is more complex. For now, we'll raise an error or apply a default.
-            # A proper implementation would sample from the allowed range.
-            self._debug_print(f"ERROR: Nondeterministic assignment '{hp_node.var.name} := *' not yet fully supported. Defaulting to 0.0.")
-            self.current_state[hp_node.var.name] = 0.0 # Default fallback
-            status["info"] = "nondet_assignment_defaulted"
-            return status
+        elif isinstance(hp_node, (Assignment, NondetAssignment)):
+            return self._execute_controller_assignment(hp_node)
 
         elif isinstance(hp_node, Iteration):
             self._debug_print("WARNING: Iteration node encountered in controlFunc. Iterations are typically handled by the RL loop, not directly executed here.")
             # If an iteration is part of controlFunc, it implies the agent decides to loop.
             # This is usually a higher-level concept. For now, treat as a single execution.
-            return self._execute_hp_node(hp_node.program, choice_path, choice_cursor)
+            return self._execute_controller_node(hp_node.program, choice_path, choice_cursor)
 
         elif isinstance(hp_node, VarRef):
             # If the HP is just a reference to another HPDef, resolve and execute it.
@@ -1436,124 +1391,118 @@ class KeYmaeraGymEnv(gym.Env):
             # For simplicity, we'll assume the generator only passes the 'controlFunc' AST directly.
             # If other HP references are expected in controlFunc, the environment needs a way to resolve them.
             self._debug_print(f"ERROR: HP VarRef '{hp_node.name}' encountered in control flow. Direct HP references within controlFunc are not yet supported for recursive execution.")
-            status["terminated"] = True
-            status["reward_delta"] = -100.0
-            status["info"] = "unsupported_hp_varref_in_control_flow"
-            return status
+            return {"terminated": True, "reward_delta": -100.0, "info": "unsupported_hp_varref_in_control_flow"}
         
         elif isinstance(hp_node, ODE):
             self._debug_print("WARNING: ODE node encountered in controlFunc. ODEs are handled by _run_continuous_dynamics, not discrete control flow.")
             # This indicates a malformed controlFunc if it directly contains an ODE.
-            status["terminated"] = True
-            status["reward_delta"] = -100.0
-            status["info"] = "unexpected_ode_in_control_flow"
-            return status
+            return {"terminated": True, "reward_delta": -100.0, "info": "unexpected_ode_in_control_flow"}
 
         else:
-            self._debug_print(f"ERROR: Unsupported HybridProgram node type in _execute_hp_node: {type(hp_node)}")
-            status["terminated"] = True
-            status["reward_delta"] = -100.0
-            status["info"] = "unsupported_hp_node_type"
-            return status
+            self._debug_print(f"ERROR: Unsupported HybridProgram node type in _execute_controller_node: {type(hp_node)}")
+            return {"terminated": True, "reward_delta": -100.0, "info": "unsupported_hp_node_type"}
 
+
+    def _prepare_controller_action(self, action):
+        action_values = np.asarray(action).reshape(-1)
+        control_action = int(action_values[0])
+        attempted_action = None
+        action_repaired = False
+        reward_delta = 0.0
+        invalid_mode = self.config.get('invalid_action_mode', 'mask')
+        if invalid_mode not in ('mask', 'penalize', 'repair'):
+            raise ValueError(f"Unsupported invalid_action_mode: {invalid_mode}")
+        if invalid_mode == 'repair':
+            legal = self.action_masks()
+            in_range = 0 <= control_action < len(legal)
+            if in_range and not legal[control_action] and legal.any() and not legal.all():
+                attempted_action = control_action
+                control_action = int(np.flatnonzero(legal)[0])
+                action = control_action
+                action_repaired = True
+                reward_delta += self.config.get('repair_penalty', 0.0)
+        return action, control_action, attempted_action, action_repaired, reward_delta
+
+    def _control_flow_failure_step(self, status, reward, control_action, attempted_action, action_repaired):
+        self._debug_print(f"DEBUG: step method: Terminated by control flow: {status['info']}")
+        observation = self._get_observation()
+        info = self._get_info()
+        info["control_flow_info"] = status["info"]
+        info["control_action"] = control_action
+        info["attempted_action"] = attempted_action
+        info["action_repaired"] = action_repaired
+        info["termination_reason"] = f"control_flow:{status['info']}"
+        if self.render_mode == "human":
+            self._render_frame()
+        return observation, reward, status["terminated"], False, info
+
+    def _model_termination_reason(self):
+        if not self._evaluate_expression(
+            self.config.get('problem', {}).get('goal', 'True'),
+            self.current_state
+        ):
+            return "model_safety_postcondition_violation"
+        if any(
+            not self._evaluate_expression(invariant, self.current_state)
+            for invariant in self.config.get('problem', {}).get('loop_invariants', [])
+        ):
+            return "model_loop_invariant_violation"
+        return "model_termination_condition"
+
+    def _evaluate_step_outcome(self, solver_failed, reward):
+        terminated = False
+        termination_reason = None
+        if solver_failed:
+            terminated = True
+            termination_reason = self.last_dynamics_failure_reason or "ode_failure"
+            reward += self.config.get('ode_failure_penalty', -100.0)
+
+        reward_expr = self.config.get('reward_function_body', '0.0')
+        self._debug_print(f"DEBUG: step method: reward_expr before evaluation: '{reward_expr}' (type: {type(reward_expr)})")
+        reward += self._evaluate_expression(reward_expr, self.current_state)
+
+        termination_expr = self.config.get('termination_condition_body', 'False')
+        self._debug_print(f"DEBUG: step method: termination_expr for evaluation: '{termination_expr}'")
+        if not terminated:
+            evaluated_termination_cond = self._evaluate_expression(termination_expr, self.current_state)
+            self._debug_print(f"DEBUG: step method: evaluated_termination_cond = {evaluated_termination_cond}")
+            terminated = bool(evaluated_termination_cond)
+            if terminated:
+                termination_reason = self._model_termination_reason()
+        self._debug_print(f"DEBUG: step method: final terminated status = {terminated}")
+        return reward, terminated, termination_reason
 
     def step(self, action):
         if self.simulation_mode:
             return self._step_modal_simulation(action)
 
-        terminated = False
-        truncated = False
-        reward = 0.0 # Initialize reward
-        termination_reason = None
+        reward = 0.0
         control_action = None
         attempted_action = None
         action_repaired = False
 
-        # Execute discrete control flow based on agent's action
         if self.control_flow_program_ast:
-            action_values = np.asarray(action).reshape(-1)
-            control_action = int(action_values[0])
-            invalid_mode = self.config.get('invalid_action_mode', 'mask')
-            if invalid_mode not in ('mask', 'penalize', 'repair'):
-                raise ValueError(f"Unsupported invalid_action_mode: {invalid_mode}")
-            if invalid_mode == 'repair':
-                legal = self.action_masks()
-                in_range = 0 <= control_action < len(legal)
-                if in_range and not legal[control_action] and legal.any() and not legal.all():
-                    attempted_action = control_action
-                    control_action = int(np.flatnonzero(legal)[0])
-                    action = control_action
-                    action_repaired = True
-                    reward += self.config.get('repair_penalty', 0.0)
+            action, control_action, attempted_action, action_repaired, repair_penalty = (
+                self._prepare_controller_action(action)
+            )
+            reward += repair_penalty
             # 'mask' relies on a mask-aware algorithm; an illegal action that still arrives is penalized.
-            control_flow_status = self._execute_control_flow(action)
-            terminated = control_flow_status["terminated"]
-            reward += control_flow_status["reward_delta"]
-            if terminated:
-                termination_reason = f"control_flow:{control_flow_status['info']}"
-                self._debug_print(f"DEBUG: step method: Terminated by control flow: {control_flow_status['info']}")
-                observation = self._get_observation()
-                info = self._get_info()
-                info["control_flow_info"] = control_flow_status["info"]
-                info["control_action"] = control_action
-                info["attempted_action"] = attempted_action
-                info["action_repaired"] = action_repaired
-                info["termination_reason"] = termination_reason
-                if self.render_mode == "human":
-                    self._render_frame()
-                return observation, reward, terminated, truncated, info
-        else:
-            # If no controlFunc, then the action is directly applied to continuous variables
-            # This path is for environments without a controlFunc or where it's ignored
-            # and action is directly continuous values for ODE variables.
-            if self.action_space_type == 'continuous':
-                action_to_apply = action
-            else:
-                # This case should ideally not be reached if action_space_type is discrete
-                # but control_flow_program_ast is None.
-                # If it is reached, it means a discrete action was given without a controlFunc to interpret it.
-                self._debug_print(f"WARNING: Discrete action received but no controlFunc to interpret it. Action: {action}")
-                action_to_apply = [] # No direct action for ODEs
-        
-        # Run continuous dynamics (ODE integration)
-        # If controlFunc was active, it would have set the control variables in self.current_state.
-        # So, _run_continuous_dynamics will pick them up. action_to_apply will be empty in this case.
+            status = self._execute_control_flow(action)
+            reward += status["reward_delta"]
+            if status["terminated"]:
+                return self._control_flow_failure_step(
+                    status, reward, control_action, attempted_action, action_repaired
+                )
+        elif self.action_space_type != 'continuous':
+            self._debug_print(f"WARNING: Discrete action received but no controlFunc to interpret it. Action: {action}")
+
         solver_failed = self._run_continuous_dynamics(action if self.action_space_type == 'continuous' else [])
         self._debug_print(f"DEBUG: step method: solver_failed = {solver_failed}")
-        if solver_failed:
-            terminated = True # Terminate if ODE solver fails or domain constraint violated
-            termination_reason = self.last_dynamics_failure_reason or "ode_failure"
-            reward += self.config.get('ode_failure_penalty', -100.0) # Penalty for ODE failure (configurable)
-
-        # Evaluate reward (from problem definition)
-        reward_expr = self.config.get('reward_function_body', '0.0')
-        self._debug_print(f"DEBUG: step method: reward_expr before evaluation: '{reward_expr}' (type: {type(reward_expr)})")
-        reward += self._evaluate_expression(reward_expr, self.current_state) # Add to existing reward
-
-        # Evaluate termination condition (from problem definition)
-        termination_expr = self.config.get('termination_condition_body', 'False')
-        self._debug_print(f"DEBUG: step method: termination_expr for evaluation: '{termination_expr}'")
-        if not terminated: # Only evaluate if not already terminated by solver failure or control flow
-            evaluated_termination_cond = self._evaluate_expression(termination_expr, self.current_state)
-            self._debug_print(f"DEBUG: step method: evaluated_termination_cond = {evaluated_termination_cond}")
-            terminated = bool(evaluated_termination_cond)
-            if terminated:
-                if not self._evaluate_expression(
-                    self.config.get('problem', {}).get('goal', 'True'),
-                    self.current_state
-                ):
-                    termination_reason = "model_safety_postcondition_violation"
-                elif any(
-                    not self._evaluate_expression(invariant, self.current_state)
-                    for invariant in self.config.get('problem', {}).get('loop_invariants', [])
-                ):
-                    termination_reason = "model_loop_invariant_violation"
-                else:
-                    termination_reason = "model_termination_condition"
-        self._debug_print(f"DEBUG: step method: final terminated status = {terminated}")
+        reward, terminated, termination_reason = self._evaluate_step_outcome(solver_failed, reward)
 
         # Check for truncation (max steps or global time)
         self.current_step_count += 1
+        truncated = False
         if self.current_step_count >= self.max_episode_steps:
             truncated = True
             if not terminated:
@@ -1637,43 +1586,148 @@ class KeYmaeraGymEnv(gym.Env):
                 sample_ranges[var_name] = (-100.0, 100.0)
         return sample_ranges
 
-    def _expr_to_z3(self, expr: str, z3_symbols: Dict[str, z3.ArithRef], fixed_constants_map: Dict[str, float]):
-        expr = expr.strip()
-        if not expr:
-            return z3.BoolVal(True)
+    def _find_z3_function_definition(self, function_name):
+        for func_config in self.config.get('function_definitions', []):
+            if func_config.get('name') == function_name:
+                return func_config
+        return None
 
-        def find_function_body(function_name: str):
-            for func_config in self.config.get('function_definitions', []):
-                if func_config.get('name') == function_name:
-                    return func_config
-            return None
-
-        def is_boolean_function_definition(function_name: str):
-            func_def = find_function_body(function_name)
-            if func_def is None:
-                return False
-            body = func_def.get('body')
-            if not isinstance(body, str):
-                return False
-            try:
-                parsed = ast.parse(body, mode='eval').body
-            except SyntaxError:
-                return False
-            if isinstance(parsed, ast.BoolOp):
-                return True
-            if isinstance(parsed, ast.Compare):
-                return True
-            if isinstance(parsed, ast.UnaryOp) and isinstance(parsed.op, ast.Not):
-                return True
-            if isinstance(parsed, ast.Call):
-                func = parsed.func
-                if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and func.value.id == 'self':
-                    return is_boolean_function_definition(func.attr.replace('_impl', '').lstrip('_'))
-                if isinstance(func, ast.Name):
-                    return is_boolean_function_definition(func.id)
-            if isinstance(parsed, ast.Name):
-                return parsed.id in ('True', 'False')
+    def _is_boolean_z3_function_definition(self, function_name):
+        func_def = self._find_z3_function_definition(function_name)
+        if func_def is None:
             return False
+        body = func_def.get('body')
+        if not isinstance(body, str):
+            return False
+        try:
+            parsed = ast.parse(body, mode='eval').body
+        except SyntaxError:
+            return False
+        if isinstance(parsed, ast.BoolOp):
+            return True
+        if isinstance(parsed, ast.Compare):
+            return True
+        if isinstance(parsed, ast.UnaryOp) and isinstance(parsed.op, ast.Not):
+            return True
+        if isinstance(parsed, ast.Call):
+            func = parsed.func
+            if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and func.value.id == 'self':
+                return self._is_boolean_z3_function_definition(func.attr.replace('_impl', '').lstrip('_'))
+            if isinstance(func, ast.Name):
+                return self._is_boolean_z3_function_definition(func.id)
+        if isinstance(parsed, ast.Name):
+            return parsed.id in ('True', 'False')
+        return False
+
+    def _convert_z3_binary(self, node, local_bindings, convert):
+        left = convert(node.left, local_bindings)
+        right = convert(node.right, local_bindings)
+        if isinstance(node.op, ast.Add):
+            return left + right
+        if isinstance(node.op, ast.Sub):
+            return left - right
+        if isinstance(node.op, ast.Mult):
+            return left * right
+        if isinstance(node.op, ast.Div):
+            return left / right
+        if isinstance(node.op, ast.Pow):
+            return left ** right
+        if isinstance(node.op, ast.Mod):
+            return left % right
+        raise ValueError(f"Unsupported binary operator in initial condition: {type(node.op).__name__}")
+
+    def _convert_z3_comparison(self, node, local_bindings, convert):
+        left = convert(node.left, local_bindings)
+        comparisons = []
+        for op, comp in zip(node.ops, node.comparators):
+            right = convert(comp, local_bindings)
+            if isinstance(op, ast.Gt):
+                comparisons.append(left > right)
+            elif isinstance(op, ast.GtE):
+                comparisons.append(left >= right)
+            elif isinstance(op, ast.Lt):
+                comparisons.append(left < right)
+            elif isinstance(op, ast.LtE):
+                comparisons.append(left <= right)
+            elif isinstance(op, ast.Eq):
+                comparisons.append(left == right)
+            elif isinstance(op, ast.NotEq):
+                comparisons.append(left != right)
+            else:
+                raise ValueError(f"Unsupported comparison operator in initial condition: {type(op).__name__}")
+            left = right
+        if not comparisons:
+            return z3.BoolVal(True)
+        if len(comparisons) == 1:
+            return comparisons[0]
+        return z3.And(*comparisons)
+
+    def _make_z3_expression_converter(self, z3_symbols, fixed_constants_map):
+
+        def resolve_name(name, local_bindings):
+            if name in local_bindings:
+                return local_bindings[name]
+            if name in z3_symbols:
+                return z3_symbols[name]
+            if name in fixed_constants_map:
+                return z3.RealVal(str(fixed_constants_map[name]))
+            if name in ('True', 'False'):
+                return z3.BoolVal(name == 'True')
+            return z3.Real(name)
+
+        def convert_call(node, local_bindings):
+            is_method = (
+                isinstance(node.func, ast.Attribute)
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == 'self'
+            )
+            if is_method:
+                func_name = node.func.attr
+                if func_name.endswith('_impl'):
+                    func_name = func_name[:-5]
+                func_name = func_name.lstrip('_')
+            elif isinstance(node.func, ast.Name):
+                func_name = node.func.id
+            else:
+                raise ValueError(f"Unsupported call in initial condition: {ast.dump(node)}")
+
+            func_def = self._find_z3_function_definition(func_name)
+            if func_def is not None:
+                arg_names = func_def.get('args', [])
+                if not node.args and not arg_names:
+                    return convert(ast.parse(func_def['body'], mode='eval').body, local_bindings)
+                new_local_bindings = dict(local_bindings)
+                for arg_name, arg_node in zip(arg_names, node.args):
+                    new_local_bindings[arg_name] = convert(arg_node, local_bindings)
+                return convert(ast.parse(func_def['body'], mode='eval').body, new_local_bindings)
+
+            if is_method and not node.args:
+                if func_name in local_bindings or func_name in z3_symbols or func_name in fixed_constants_map:
+                    return resolve_name(func_name, local_bindings)
+                if self._is_boolean_z3_function_definition(func_name):
+                    return z3.Bool(func_name)
+                return z3.Real(func_name)
+
+            if func_name in ('min', 'max'):
+                values = [convert(arg, local_bindings) for arg in node.args]
+                if len(values) == 2:
+                    a, b = values
+                    return z3.If(a <= b, a, b) if func_name == 'min' else z3.If(a >= b, a, b)
+                if values:
+                    return values[0]
+            if is_method:
+                raise ValueError(f"Unsupported method call in initial condition: {func_name}")
+            if func_name == 'pow' and len(node.args) == 2:
+                base, exp = [convert(arg, local_bindings) for arg in node.args]
+                return base ** exp
+            if func_name in ('float', 'int', 'bool') and len(node.args) == 1:
+                return convert(node.args[0], local_bindings)
+            # Treat unknown function calls as a symbolic placeholder for the function name.
+            if not node.args:
+                if self._is_boolean_z3_function_definition(func_name):
+                    return z3.Bool(func_name)
+                return z3.Real(func_name)
+            return z3.Bool(func_name)
 
         def convert(node, local_bindings=None):
             local_bindings = {} if local_bindings is None else local_bindings
@@ -1694,72 +1748,18 @@ class KeYmaeraGymEnv(gym.Env):
                 if isinstance(node.op, ast.UAdd):
                     return operand
             if isinstance(node, ast.BinOp):
-                left = convert(node.left, local_bindings)
-                right = convert(node.right, local_bindings)
-                if isinstance(node.op, ast.Add):
-                    return left + right
-                if isinstance(node.op, ast.Sub):
-                    return left - right
-                if isinstance(node.op, ast.Mult):
-                    return left * right
-                if isinstance(node.op, ast.Div):
-                    return left / right
-                if isinstance(node.op, ast.Pow):
-                    return left ** right
-                if isinstance(node.op, ast.Mod):
-                    return left % right
-                raise ValueError(f"Unsupported binary operator in initial condition: {type(node.op).__name__}")
+                return self._convert_z3_binary(node, local_bindings, convert)
             if isinstance(node, ast.Compare):
-                left = convert(node.left, local_bindings)
-                comparisons = []
-                for op, comp in zip(node.ops, node.comparators):
-                    right = convert(comp, local_bindings)
-                    if isinstance(op, ast.Gt):
-                        comparisons.append(left > right)
-                    elif isinstance(op, ast.GtE):
-                        comparisons.append(left >= right)
-                    elif isinstance(op, ast.Lt):
-                        comparisons.append(left < right)
-                    elif isinstance(op, ast.LtE):
-                        comparisons.append(left <= right)
-                    elif isinstance(op, ast.Eq):
-                        comparisons.append(left == right)
-                    elif isinstance(op, ast.NotEq):
-                        comparisons.append(left != right)
-                    else:
-                        raise ValueError(f"Unsupported comparison operator in initial condition: {type(op).__name__}")
-                    left = right
-                if not comparisons:
-                    return z3.BoolVal(True)
-                if len(comparisons) == 1:
-                    return comparisons[0]
-                return z3.And(*comparisons)
+                return self._convert_z3_comparison(node, local_bindings, convert)
             if isinstance(node, ast.Attribute):
                 if isinstance(node.value, ast.Name) and node.value.id == 'self':
                     attr_name = node.attr
                     if attr_name.endswith('_impl'):
                         attr_name = attr_name[:-5]
-                    attr_name = attr_name.lstrip('_')
-                    if attr_name in local_bindings:
-                        return local_bindings[attr_name]
-                    if attr_name in z3_symbols:
-                        return z3_symbols[attr_name]
-                    if attr_name in fixed_constants_map:
-                        return z3.RealVal(str(fixed_constants_map[attr_name]))
-                    if attr_name in ('True', 'False'):
-                        return z3.BoolVal(attr_name == 'True')
-                    return z3.Real(attr_name)
+                    return resolve_name(attr_name.lstrip('_'), local_bindings)
                 raise ValueError(f"Unsupported attribute access in initial condition: {ast.dump(node)}")
             if isinstance(node, ast.Name):
-                if node.id in local_bindings:
-                    return local_bindings[node.id]
-                if node.id in z3_symbols:
-                    return z3_symbols[node.id]
-                if node.id in fixed_constants_map:
-                    return z3.RealVal(str(fixed_constants_map[node.id]))
-                if node.id in ('True', 'False'):
-                    return z3.BoolVal(node.id == 'True')
-                return z3.Real(node.id)
+                return resolve_name(node.id, local_bindings)
             if isinstance(node, ast.Constant):
                 if isinstance(node.value, bool):
                     return z3.BoolVal(node.value)
@@ -1769,91 +1769,25 @@ class KeYmaeraGymEnv(gym.Env):
             if isinstance(node, ast.Num):
                 return z3.RealVal(str(node.n))
             if isinstance(node, ast.Call):
-                if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name) and node.func.value.id == 'self':
-                    method_name = node.func.attr
-                    if method_name.endswith('_impl'):
-                        method_name = method_name[:-5]
-                    method_name = method_name.lstrip('_')
-                    func_def = find_function_body(method_name)
-                    if func_def is not None:
-                        arg_names = func_def.get('args', [])
-                        if not node.args and not arg_names:
-                            return convert(ast.parse(func_def['body'], mode='eval').body, local_bindings)
-                        new_local_bindings = dict(local_bindings)
-                        for arg_name, arg_node in zip(arg_names, node.args):
-                            new_local_bindings[arg_name] = convert(arg_node, local_bindings)
-                        return convert(ast.parse(func_def['body'], mode='eval').body, new_local_bindings)
-
-                    if not node.args:
-                        if method_name in local_bindings:
-                            return local_bindings[method_name]
-                        if method_name in z3_symbols:
-                            return z3_symbols[method_name]
-                        if method_name in fixed_constants_map:
-                            return z3.RealVal(str(fixed_constants_map[method_name]))
-                        if is_boolean_function_definition(method_name):
-                            return z3.Bool(method_name)
-                        return z3.Real(method_name)
-
-                    if method_name in ('min', 'max'):
-                        values = [convert(arg, local_bindings) for arg in node.args]
-                        if len(values) == 2:
-                            a, b = values
-                            return z3.If(a <= b, a, b) if method_name == 'min' else z3.If(a >= b, a, b)
-                        return values[0]
-
-                    raise ValueError(f"Unsupported method call in initial condition: {method_name}")
-
-                if isinstance(node.func, ast.Name):
-                    func_name = node.func.id
-                    func_def = find_function_body(func_name)
-                    if func_def is not None:
-                        arg_names = func_def.get('args', [])
-                        if not node.args and not arg_names:
-                            return convert(ast.parse(func_def['body'], mode='eval').body, local_bindings)
-                        new_local_bindings = dict(local_bindings)
-                        for arg_name, arg_node in zip(arg_names, node.args):
-                            new_local_bindings[arg_name] = convert(arg_node, local_bindings)
-                        return convert(ast.parse(func_def['body'], mode='eval').body, new_local_bindings)
-
-                    if func_name in ('min', 'max'):
-                        values = [convert(arg, local_bindings) for arg in node.args]
-                        if len(values) == 2:
-                            a, b = values
-                            return z3.If(a <= b, a, b) if func_name == 'min' else z3.If(a >= b, a, b)
-                        if values:
-                            return values[0]
-                    if func_name == 'pow' and len(node.args) == 2:
-                        base, exp = [convert(arg, local_bindings) for arg in node.args]
-                        return base ** exp
-                    if func_name in ('float', 'int', 'bool') and len(node.args) == 1:
-                        return convert(node.args[0], local_bindings)
-                    # Treat unknown function calls as a symbolic placeholder for the function name.
-                    if not node.args:
-                        if is_boolean_function_definition(func_name):
-                            return z3.Bool(func_name)
-                        return z3.Real(func_name)
-                    return z3.Bool(func_name)
-
-                raise ValueError(f"Unsupported call in initial condition: {ast.dump(node)}")
+                return convert_call(node, local_bindings)
             raise ValueError(f"Unsupported expression node in initial condition: {type(node).__name__}")
+
+        return convert
+
+    def _expr_to_z3(self, expr: str, z3_symbols: Dict[str, z3.ArithRef], fixed_constants_map: Dict[str, float]):
+        expr = expr.strip()
+        if not expr:
+            return z3.BoolVal(True)
 
         try:
             parsed = ast.parse(expr, mode='eval')
-            return convert(parsed)
+            return self._make_z3_expression_converter(z3_symbols, fixed_constants_map)(parsed)
         except Exception as exc:
             raise ValueError(f"Failed to translate initial condition to Z3: {expr} -> {exc}") from exc
 
-    def _populate_initial_state_buffer_diverse_z3(self):
-        # Populate a diverse set of valid initial states using Z3 optimizer.
-        capacity = self.initial_state_buffer_config.get('capacity', 100)
-        max_populate_attempts_total = self.initial_state_buffer_config.get('max_populate_attempts', 1000)
-        self._debug_print(f"DEBUG: Populating diverse Z3 initial state buffer (capacity: {capacity}, max_attempts_total: {max_populate_attempts_total})")
-
-        sample_ranges = self._build_initial_state_sample_ranges()
+    def _build_z3_initial_state_symbols(self):
         z3_symbols = {}
         fixed_constants_map = {}
-
         for var_config in self.config.get('variables', []):
             var_name = var_config['name']
             z3_symbols[var_name] = z3.Real(var_name)
@@ -1868,10 +1802,92 @@ class KeYmaeraGymEnv(gym.Env):
                     fixed_constants_map[const_name] = numeric_value
                 except (TypeError, ValueError):
                     z3_symbols[const_name] = z3.Real(const_name)
+        return z3_symbols, fixed_constants_map
 
+    def _report_z3_buffer_progress(self, capacity, max_attempts, attempts, is_tty, final=False):
+        progress_width = 30
+        progress_interval = max(1, min(100, max_attempts // 20))
+        filled = min(
+            progress_width,
+            progress_width * len(self.initial_state_buffer) // max(capacity, 1),
+        )
+        line = (
+            "\rZ3 initial-state buffer: [%s%s] %d/%d states "
+            "| attempts %d/%d"
+            % (
+                "#" * filled,
+                "-" * (progress_width - filled),
+                len(self.initial_state_buffer),
+                capacity,
+                attempts,
+                max_attempts,
+            )
+        )
+        if is_tty:
+            sys.stderr.write(line)
+            if final:
+                sys.stderr.write("\n")
+            sys.stderr.flush()
+            return True
+        if final or attempts % progress_interval == 0:
+            print(line.lstrip("\r"), file=sys.stderr, flush=True)
+            return True
+        return False
+
+    def _add_z3_initial_state_targets(self, opt, z3_symbols, fixed_constants_map, sample_ranges):
+        for var_name, z3_var in z3_symbols.items():
+            if var_name in fixed_constants_map:
+                continue
+            low, high = sample_ranges.get(var_name, (-100.0, 100.0))
+            if low == high:
+                continue
+            target = self.np_random.uniform(low, high)
+            opt.add_soft(z3_var == target, weight=1)
+
+    def _store_z3_initial_state(self, model, z3_symbols, fixed_constants_map):
+        solved_values = {}
+        for k, v in z3_symbols.items():
+            evaluated_val = model.evaluate(v, model_completion=True)
+            if evaluated_val is not None:
+                if hasattr(evaluated_val, 'as_fraction'):
+                    solved_values[k] = float(evaluated_val.as_fraction())
+                elif hasattr(evaluated_val, 'as_long'):
+                    solved_values[k] = float(evaluated_val.as_long())
+                else:
+                    solved_values[k] = float(str(evaluated_val))
+        solved_values.update(fixed_constants_map)
+
+        if 't' not in solved_values:
+            solved_values['t'] = 0.0
+        if 'T' not in solved_values:
+            solved_values['T'] = 10.0
+
+        full_state_to_store = OrderedDict()
+        full_state_to_store.update(self.current_state)
+        full_state_to_store.update(solved_values)
+        self.initial_state_buffer.append(copy.deepcopy(full_state_to_store))
+        self._debug_print(f"DEBUG: Added diverse Z3-generated state to buffer. Buffer size: {len(self.initial_state_buffer)}")
+        return solved_values
+
+    def _add_z3_diversity_constraints(self, opt, z3_symbols, solved_values):
+        blocking_conditions = []
+        for var_name, z3_var in z3_symbols.items():
+            val = solved_values.get(var_name)
+            if val is not None:
+                diversity_epsilon = 0.1
+                blocking_conditions.append(z3.Or(z3_var < val - diversity_epsilon, z3_var > val + diversity_epsilon))
+        if blocking_conditions:
+            opt.add(z3.Or(blocking_conditions))
+
+    def _populate_initial_state_buffer_diverse_z3(self):
+        capacity = self.initial_state_buffer_config.get('capacity', 100)
+        max_populate_attempts_total = self.initial_state_buffer_config.get('max_populate_attempts', 1000)
+        self._debug_print(f"DEBUG: Populating diverse Z3 initial state buffer (capacity: {capacity}, max_attempts_total: {max_populate_attempts_total})")
+
+        sample_ranges = self._build_initial_state_sample_ranges()
+        z3_symbols, fixed_constants_map = self._build_z3_initial_state_symbols()
         opt = z3.Optimize()
         opt.set(timeout=10000)
-
         initial_condition_expr = self.config.get('problem', {}).get('initial_condition', 'True')
         try:
             z3_initial_condition = self._expr_to_z3(initial_condition_expr, z3_symbols, fixed_constants_map)
@@ -1884,91 +1900,19 @@ class KeYmaeraGymEnv(gym.Env):
             low, high = sample_ranges.get(var_name, (-100.0, 100.0))
             opt.add(z3_var >= low, z3_var <= high)
 
-        progress_width = 30
         progress_is_tty = sys.stderr.isatty()
-        progress_interval = max(1, min(100, max_populate_attempts_total // 20))
-        last_progress_attempt = -1
-
-        def report_progress(final=False):
-            nonlocal last_progress_attempt
-            filled = min(
-                progress_width,
-                progress_width * len(self.initial_state_buffer) // max(capacity, 1),
-            )
-            line = (
-                "\rZ3 initial-state buffer: [%s%s] %d/%d states "
-                "| attempts %d/%d"
-                % (
-                    "#" * filled,
-                    "-" * (progress_width - filled),
-                    len(self.initial_state_buffer),
-                    capacity,
-                    attempts_made,
-                    max_populate_attempts_total,
-                )
-            )
-            if progress_is_tty:
-                sys.stderr.write(line)
-                if final:
-                    sys.stderr.write("\n")
-                sys.stderr.flush()
-                last_progress_attempt = attempts_made
-            elif final or attempts_made % progress_interval == 0:
-                print(line.lstrip("\r"), file=sys.stderr, flush=True)
-                last_progress_attempt = attempts_made
-
         attempts_made = 0
-        report_progress()
+        last_progress_attempt = -1
+        if self._report_z3_buffer_progress(capacity, max_populate_attempts_total, attempts_made, progress_is_tty):
+            last_progress_attempt = attempts_made
         while len(self.initial_state_buffer) < capacity and attempts_made < max_populate_attempts_total:
             attempts_made += 1
             opt.push()
-
-            soft_constraints_added = False
-            for var_name, z3_var in z3_symbols.items():
-                if var_name in fixed_constants_map:
-                    continue
-                low, high = sample_ranges.get(var_name, (-100.0, 100.0))
-                if low == high:
-                    continue
-                target = self.np_random.uniform(low, high)
-                opt.add_soft(z3_var == target, weight=1)
-                soft_constraints_added = True
-
+            self._add_z3_initial_state_targets(opt, z3_symbols, fixed_constants_map, sample_ranges)
             check_result = opt.check()
             if check_result == z3.sat:
-                model = opt.model()
-                solved_values = {}
-                for k, v in z3_symbols.items():
-                    evaluated_val = model.evaluate(v, model_completion=True)
-                    if evaluated_val is not None:
-                        if hasattr(evaluated_val, 'as_fraction'):
-                            solved_values[k] = float(evaluated_val.as_fraction())
-                        elif hasattr(evaluated_val, 'as_long'):
-                            solved_values[k] = float(evaluated_val.as_long())
-                        else:
-                            solved_values[k] = float(str(evaluated_val))
-                solved_values.update(fixed_constants_map)
-
-                if 't' not in solved_values:
-                    solved_values['t'] = 0.0
-                if 'T' not in solved_values:
-                    solved_values['T'] = 10.0
-
-                full_state_to_store = OrderedDict()
-                full_state_to_store.update(self.current_state)
-                full_state_to_store.update(solved_values)
-                self.initial_state_buffer.append(copy.deepcopy(full_state_to_store))
-                self._debug_print(f"DEBUG: Added diverse Z3-generated state to buffer. Buffer size: {len(self.initial_state_buffer)}")
-
-                blocking_conditions = []
-                for var_name, z3_var in z3_symbols.items():
-                    val = solved_values.get(var_name)
-                    if val is not None:
-                        diversity_epsilon = 0.1
-                        blocking_conditions.append(z3.Or(z3_var < val - diversity_epsilon, z3_var > val + diversity_epsilon))
-
-                if blocking_conditions:
-                    opt.add(z3.Or(blocking_conditions))
+                solved_values = self._store_z3_initial_state(opt.model(), z3_symbols, fixed_constants_map)
+                self._add_z3_diversity_constraints(opt, z3_symbols, solved_values)
                 opt.pop()
             elif check_result == z3.unsat:
                 print(f"DEBUG: Z3 UNSAT during diverse buffer population. No more states available.")
@@ -1977,13 +1921,14 @@ class KeYmaeraGymEnv(gym.Env):
             else:
                 print(f"DEBUG: Z3 UNKNOWN during diverse buffer population. Retrying with new soft constraints.")
                 opt.pop()
-            report_progress()
+            if self._report_z3_buffer_progress(capacity, max_populate_attempts_total, attempts_made, progress_is_tty):
+                last_progress_attempt = attempts_made
 
         if progress_is_tty:
             sys.stderr.write("\n")
             sys.stderr.flush()
         elif last_progress_attempt != attempts_made:
-            report_progress(final=True)
+            self._report_z3_buffer_progress(capacity, max_populate_attempts_total, attempts_made, progress_is_tty, final=True)
         if len(self.initial_state_buffer) < capacity:
             print(f"Warning: Diverse initial state buffer could only be filled to {len(self.initial_state_buffer)}/{capacity} after {attempts_made} attempts.")
 
@@ -2016,60 +1961,38 @@ class KeYmaeraGymEnv(gym.Env):
         if len(self.initial_state_buffer) < capacity:
             print(f"Warning: Initial state buffer could only be filled to {len(self.initial_state_buffer)}/{capacity} after {attempts_made} attempts.")
 
+    def _initialize_reset_state(self):
+        isb_enabled = self.initial_state_buffer_config.get('enabled', False)
+        if isb_enabled and len(self.initial_state_buffer) > 0:
+            self.current_state = self.initial_state_buffer.popleft()
+            self._debug_print(f"DEBUG: Resetting from initial state buffer. Buffer size: {len(self.initial_state_buffer)}")
+            return
+
+        try:
+            new_state_update = self._generate_valid_initial_state()
+            self.current_state.update(new_state_update)
+            self._debug_print(f"DEBUG: Generated new initial state.")
+            if isb_enabled:
+                self.initial_state_buffer.append(copy.deepcopy(self.current_state))
+                self._debug_print(f"DEBUG: Added newly generated state to buffer. Buffer size: {len(self.initial_state_buffer)}")
+        except RuntimeError as e:
+            print(f"Error during reset: {e}. Using default initial state (all zeros for variables).")
+            for var_config in self.config['variables']:
+                var_name = var_config['name']
+                if var_name not in self.current_state:
+                    self.current_state[var_name] = 0.0
+            self.current_state['t'] = 0.0
+            self.current_state['T'] = 10.0
+
     def reset(self, seed=None, options=None):
         super().reset(seed=seed)
         self.current_step_count = 0
         self.simulation_elapsed_time = 0.0
         self.current_state = OrderedDict()
-
-        # Re-apply constants (already done in __init__, but good to ensure for reset)
         self._setup_constants()
-
-        # Ensure functions are set up for _evaluate_expression calls during reset
         self._setup_functions()
-
-        isb_enabled = self.initial_state_buffer_config.get('enabled', False)
-        
-        if isb_enabled and len(self.initial_state_buffer) > 0:
-            # Use a state from the buffer
-            self.current_state = self.initial_state_buffer.popleft()
-            self._debug_print(f"DEBUG: Resetting from initial state buffer. Buffer size: {len(self.initial_state_buffer)}")
-        else:
-            # Generate a new initial state
-            try:
-                # This will return a dict of sampled variables, 't', and 'T'
-                new_state_update = self._generate_valid_initial_state()
-                self.current_state.update(new_state_update) # Merge sampled vars, t, T into current_state (which has constants)
-                self._debug_print(f"DEBUG: Generated new initial state.")
-
-                # If ISB is enabled, add this newly generated state to the buffer
-                if isb_enabled:
-                    # Store the full current_state
-                    self.initial_state_buffer.append(copy.deepcopy(self.current_state))
-                    self._debug_print(f"DEBUG: Added newly generated state to buffer. Buffer size: {len(self.initial_state_buffer)}")
-
-            except RuntimeError as e:
-                print(f"Error during reset: {e}. Using default initial state (all zeros for variables).")
-                # Fallback: if generation fails, initialize variables to 0.0
-                for var_config in self.config['variables']:
-                    var_name = var_config['name']
-                    if var_name not in self.current_state: # Don't overwrite constants
-                        self.current_state[var_name] = 0.0
-                self.current_state['t'] = 0.0
-                self.current_state['T'] = 10.0 # Default if not set
-
-        # Ensure 'ep' (time_step) is correctly set from constants if available
-        ep_value = None
-        ep_const_config = next((c for c in self.config['constants'] if c['name'] == 'ep'), None)
-        if ep_const_config:
-            ep_value = self.current_state['ep'] # Value already evaluated and stored in current_state
-        else: # Check if 'ep' is a function without arguments
-            ep_func_config = next((f for f in self.config['function_definitions'] if f['name'] == 'ep' and not f['args']), None)
-            if ep_func_config:
-                ep_value = self.user_defined_functions['ep']() # Call the generated _ep_impl method
-
-        if ep_value is not None:
-            self.time_step = ep_value
+        self._initialize_reset_state()
+        self._update_time_step_from_ep()
 
         if self.simulation_mode:
             self._reset_modal_simulation_state()

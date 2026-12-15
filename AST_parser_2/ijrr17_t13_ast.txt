@@ -1,0 +1,3 @@
+KeYmaeraModel([
+ArchiveEntry(kind='{self.kind}', name='{self.name}',\n{'  ' * (indent_level + 1)}definitions={defs_repr},\n{'  ' * (indent_level + 1)}program_variables={pv_repr},\n{'  ' * (indent_level + 1)}problem={problem_repr},\n{'  ' * (indent_level + 1)}tactics=[\n\n{'  ' * (indent_level + 1)}])
+])
