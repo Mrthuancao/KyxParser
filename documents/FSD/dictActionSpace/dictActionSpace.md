@@ -1,0 +1,57 @@
+# Functional Specification: Dictionary Action Space Support
+
+## 1. Purpose
+
+Extend the KyX parser and Gymnasium environment generator to represent control functions that combine discrete choices, continuous assignments, and nested control flow. The generated action space should let an agent select actions while preserving and validating the KyX branch structure.
+
+## 2. Current Behavior and Problem
+
+The current Gymnasium parser supports discrete control choices represented with `++`, including nested control functions. Its action space does not yet support continuous values selected through nondeterministic assignments such as `a := *`.
+
+Without continuous action support, the agent cannot directly choose values for parameters such as acceleration, angular velocity, or curve coordinates.
+
+## 3. Proposed Capability
+
+The target capability combines:
+
+- `Discrete` spaces for choices assigned to the agent.
+- `Box` spaces for continuous nondeterministic assignments.
+- Nested `Dict` spaces for branch-specific and nested actions.
+- Configurable selection behavior for `++` choices.
+- Runtime validation of the selected path against KyX tests.
+- Configurable penalty and diagnostics when an action is invalid.
+
+The detailed requirements are in:
+
+1. [Action Space Structure](./action-space-structure.md)
+2. [Choice Resolution](./choice-resolution.md)
+3. [Bounds and Guard Validation](./bounds-and-guard-validation.md)
+4. [Invalid Action Handling](./invalid-action-handling.md)
+5. [AST and Symbol Metadata](./ast-and-symbol-metadata.md)
+
+## 4. Cross-Cutting Defaults
+
+- `control_choice_mode` defaults to `agent`, preserving the current behavior where the agent selects `++` alternatives.
+- Variable metadata bounds are authoritative when constructing a continuous `Box`; KyX tests are still checked at runtime.
+- Invalid semantic actions terminate the episode. `invalid_action_penalty` defaults to `-100.0` and is configurable.
+- Invalid actions are not silently replaced or repaired.
+
+## 5. Scope and Limitations
+
+### In scope
+
+- Preserve nested control-function structure.
+- Generate Gymnasium action spaces for discrete and continuous choices.
+- Resolve eligible test-led choice chains according to `control_choice_mode`.
+- Validate selected actions against applicable KyX tests.
+- Track symbol roles and classify initial-state predicates for sampling and diagnostics.
+
+### Out of scope for the initial implementation
+
+- Converting arbitrary complex predicates into `Box` bounds. Complex guards remain available for runtime validation; broader constraint-to-bound conversion is future work.
+- Action masking for `Dict` and continuous actions. Until masking is supported, invalid actions use the termination and penalty behavior in [Invalid Action Handling](./invalid-action-handling.md).
+
+## 6. Verification Summary
+
+Test discrete-only behavior for regressions, continuous bounds and metadata precedence, nested action construction, all `control_choice_mode` settings, valid and invalid guard paths, invalid-action configuration and diagnostics, and initial-state symbol and predicate handling. Exercise the implementation against six representative control functions from the main input set.
+
