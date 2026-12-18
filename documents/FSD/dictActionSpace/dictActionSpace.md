@@ -55,3 +55,7 @@ The detailed requirements are in:
 
 Test discrete-only behavior for regressions, continuous bounds and metadata precedence, nested action construction, all `control_choice_mode` settings, valid and invalid guard paths, invalid-action configuration and diagnostics, and initial-state symbol and predicate handling. Exercise the implementation against six representative control functions from the main input set.
 
+## 7. Implementation Diary
+
+The specification describes the intended behavior. For a dated record of what has been implemented, verification results, and remaining gaps, see the [Dict Action Space implementation diary](../../note/12-17-2026/dict_action_space_implementation.md).
+

@@ -50,6 +50,7 @@ class GymnasiumEnvironmentGenerator:
         self.func_definition_map: Dict[str, FuncDef] = {}
         self.pred_definition_map: Dict[str, PredDef] = {}
         self.control_choice_count: Optional[int] = None
+        self.control_action_variables: List[str] = []
         # Reused to parse standalone dL expressions found inside annotation values
         # (e.g. `@progress: reward=xr - waypointStartDist(xg)`).
         self._expr_parser = KeYmaeraParser("")
@@ -334,6 +335,25 @@ class GymnasiumEnvironmentGenerator:
         if isinstance(node, Iteration):
             return self._count_control_choice_paths(node.program)
         return 1
+
+    def _collect_nondeterministic_assignment_names(self, node: HybridProgram) -> List[str]:
+        if isinstance(node, NondetAssignment):
+            return [node.var.name]
+        if isinstance(node, HPBlock):
+            return self._collect_nondeterministic_assignment_names(node.program)
+        if isinstance(node, Sequence):
+            names = []
+            for program in node.programs:
+                names.extend(self._collect_nondeterministic_assignment_names(program))
+            return names
+        if isinstance(node, Choice):
+            return (
+                self._collect_nondeterministic_assignment_names(node.left)
+                + self._collect_nondeterministic_assignment_names(node.right)
+            )
+        if isinstance(node, Iteration):
+            return self._collect_nondeterministic_assignment_names(node.program)
+        return []
 
     def _collect_loop_invariants(self, hp_name: str, _visited: Optional[set] = None) -> List[Formula]:
         """Walks a hybrid program (resolving named HP references) and collects every
@@ -673,6 +693,9 @@ class GymnasiumEnvironmentGenerator:
             while isinstance(controller_program, HPBlock):
                 controller_program = controller_program.program
             self.control_choice_count = self._count_control_choice_paths(controller_program)
+            self.control_action_variables = list(dict.fromkeys(
+                self._collect_nondeterministic_assignment_names(controller_program)
+            ))
             self.config.control_flow_program_ast_json = self._serialize_ast_node(controller_program)
 
         for var_config in self.config.variables:
@@ -942,8 +965,26 @@ class GymnasiumEnvironmentGenerator:
         action_variables = []
         observation_variables = []
         if self.config.control_flow_program_ast_json is not None:
-            self.config.action_space_type = "discrete"
-            self.config.action_space_bounds = {"n": self.control_choice_count or 1}
+            if self.control_action_variables:
+                declared_variables = {
+                    variable.name: variable
+                    for variable in self.config.variables
+                }
+                continuous_bounds = {}
+                for name in self.control_action_variables:
+                    variable = declared_variables.get(name)
+                    continuous_bounds[name] = {
+                        "min": variable.lower_bound if variable and variable.lower_bound is not None else "-float('inf')",
+                        "max": variable.upper_bound if variable and variable.upper_bound is not None else "float('inf')",
+                    }
+                self.config.action_space_type = "dict"
+                self.config.action_space_bounds = {
+                    "branch": {"n": self.control_choice_count or 1},
+                    "values": continuous_bounds,
+                }
+            else:
+                self.config.action_space_type = "discrete"
+                self.config.action_space_bounds = {"n": self.control_choice_count or 1}
         else:
             if 'ar' in [v.name for v in self.config.variables]:
                 action_variables.append('ar')

@@ -258,6 +258,66 @@ class TestKeYmaeraParser(unittest.TestCase):
         self.assertEqual(defaulted['info'], 'nondet_assignment_defaulted')
         self.assertEqual(env.current_state['x'], 0.0)
 
+    def test_controller_dict_action_uses_continuous_value_for_selected_branch(self):
+        model_text = '''
+        Theorem "controller dict action"
+        Definitions
+            HP controlFunc ::= {
+                { a := *; ?a >= 0 & a <= 1; }
+                ++
+                { a := 0; }
+            };
+        End.
+        ProgramVariables
+            // @var: bound=[-1:1]
+            Real a;
+            Real x;
+        End.
+        Problem
+            a = 0 & x = 0 -> [{x' = 0}] true
+        End.
+        '''
+        model = KeYmaeraParser(model_text).parse()
+        code = GymnasiumEnvironmentGenerator('ControllerDictAction').generate_environment_code(model)
+        namespace = {'__name__': 'controller_dict_action_test'}
+        exec(compile(code, '<controller-dict-action>', 'exec'), namespace)
+        env = namespace['KeYmaeraGymEnv']()
+        self.addCleanup(env.close)
+        env.config['reward_function_body'] = '0.0'
+        env.config['termination_condition_body'] = 'False'
+        env._run_continuous_dynamics = lambda action: False
+        env.last_dynamics_failure_reason = None
+
+        self.assertEqual(env.action_space.__class__.__name__, 'Dict')
+        self.assertEqual(env.action_space['branch'].n, 2)
+        self.assertEqual(float(env.action_space['values']['a'].low), -1.0)
+        self.assertEqual(float(env.action_space['values']['a'].high), 1.0)
+
+        action = {
+            'branch': 0,
+            'values': {'a': np.asarray(0.75, dtype=np.float32)},
+        }
+        _, _, terminated, truncated, _ = env.step(action)
+        self.assertFalse(terminated)
+        self.assertFalse(truncated)
+        self.assertEqual(env.current_state['a'], 0.75)
+
+        env.current_state['a'] = 0.0
+        env.config['invalid_action_penalty'] = -7.0
+        invalid_action = {
+            'branch': 0,
+            'values': {'a': np.asarray(-0.5, dtype=np.float32)},
+        }
+        _, reward, terminated, truncated, info = env.step(invalid_action)
+        self.assertTrue(terminated)
+        self.assertFalse(truncated)
+        self.assertEqual(reward, -7.0)
+        self.assertEqual(env.current_state['a'], 0.0)
+        self.assertEqual(info['control_flow_info'], 'test_condition_failed')
+        self.assertEqual(info['attempted_action'], invalid_action)
+        self.assertEqual(info['selected_branch'], 0)
+        self.assertFalse(info['action_repaired'])
+
     def test_continuous_dynamics_domain_and_solver_failures(self):
         model_text = '''
         Theorem "continuous dynamics"

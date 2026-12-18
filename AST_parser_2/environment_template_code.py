@@ -380,6 +380,34 @@ class KeYmaeraGymEnv(gym.Env):
         if num_choices < 1:
             raise ValueError("controlFunc has no valid execution paths.")
 
+        action_space_type = self.config.get('action_space_type', 'discrete')
+        action_bounds = self.config.get('action_space_bounds', {})
+        if action_space_type == 'dict':
+            continuous_bounds = action_bounds.get('values', {})
+            continuous_spaces = {}
+            for var_name, bounds in continuous_bounds.items():
+                low = float(self._evaluate_expression(bounds['min'], {}))
+                high = float(self._evaluate_expression(bounds['max'], {}))
+                continuous_spaces[var_name] = spaces.Box(
+                    low=low,
+                    high=high,
+                    shape=(),
+                    dtype=np.float32,
+                )
+            self.action_space_type = 'dict'
+            self.action_space = spaces.Dict({
+                'branch': spaces.Discrete(
+                    action_bounds.get('branch', {}).get('n', num_choices)
+                ),
+                'values': spaces.Dict(continuous_spaces),
+            })
+            self.action_variable_names = list(continuous_bounds)
+            self._debug_print(
+                f"DEBUG: Action space set to Dict with {num_choices} control paths "
+                f"and continuous variables {{self.action_variable_names}}."
+            )
+            return
+
         self.action_space_type = 'discrete'
         self.action_space = spaces.Discrete(num_choices)
         self.action_variable_names = ['control_choice']
@@ -1189,7 +1217,12 @@ class KeYmaeraGymEnv(gym.Env):
             status["info"] = "no_control_flow_program"
             return status
 
-        if not self.action_space.contains(action_choice):
+        choice_space = (
+            self.action_space.spaces['branch']
+            if self.action_space_type == 'dict'
+            else self.action_space
+        )
+        if not choice_space.contains(action_choice):
             status["terminated"] = True
             status["reward_delta"] = -100.0
             status["info"] = "invalid_control_choice"
@@ -1330,14 +1363,19 @@ class KeYmaeraGymEnv(gym.Env):
 
 
     def _prepare_controller_action(self, action):
-        action_values = np.asarray(action).reshape(-1)
-        control_action = int(action_values[0])
+        if self.action_space_type == 'dict':
+            control_action = int(action['branch'])
+        else:
+            action_values = np.asarray(action).reshape(-1)
+            control_action = int(action_values[0])
         attempted_action = None
         action_repaired = False
         reward_delta = 0.0
         invalid_mode = self.config.get('invalid_action_mode', 'mask')
         if invalid_mode not in ('mask', 'penalize', 'repair'):
             raise ValueError(f"Unsupported invalid_action_mode: {{invalid_mode}}")
+        if self.action_space_type == 'dict' and invalid_mode == 'repair':
+            raise ValueError("invalid_action_mode='repair' is not supported for Dict controller actions.")
         if invalid_mode == 'repair':
             legal = self.action_masks()
             in_range = 0 <= control_action < len(legal)
@@ -1358,6 +1396,8 @@ class KeYmaeraGymEnv(gym.Env):
         info["attempted_action"] = attempted_action
         info["action_repaired"] = action_repaired
         info["termination_reason"] = f"control_flow:{status['info']}"
+        info["invalid_action_reason"] = status["info"]
+        info["selected_branch"] = control_action
         if self.render_mode == "human":
             self._render_frame()
         return observation, reward, status["terminated"], False, info
@@ -1408,16 +1448,81 @@ class KeYmaeraGymEnv(gym.Env):
         action_repaired = False
 
         if self.control_flow_program_ast:
+            if self.action_space_type == 'dict':
+                if not isinstance(action, dict) or set(action) != set(self.action_space.spaces):
+                    raise ValueError(
+                        "Dict controller action must contain exactly the generated action-space keys."
+                    )
+                values = action.get('values')
+                expected_value_names = set(self.action_space.spaces['values'].spaces)
+                if not isinstance(values, dict) or set(values) != expected_value_names:
+                    raise ValueError(
+                        "Dict controller action has missing or unexpected continuous-value keys."
+                    )
+                branch = action.get('branch')
+                if isinstance(branch, (bool, np.bool_)) or not isinstance(
+                    branch, (int, np.integer)
+                ):
+                    raise ValueError("Dict controller branch selector must be an integer.")
+                for value in values.values():
+                    if np.asarray(value).shape != () or isinstance(value, (bool, np.bool_)):
+                        raise ValueError(
+                            "Dict controller continuous action values must be scalars."
+                        )
+                if not self.action_space.contains(action):
+                    status = {
+                        "terminated": True,
+                        "reward_delta": 0.0,
+                        "info": "action_value_outside_space",
+                    }
+                    return self._control_flow_failure_step(
+                        status,
+                        float(self.config.get('invalid_action_penalty', -100.0)),
+                        branch,
+                        action,
+                        False,
+                    )
+
             action, control_action, attempted_action, action_repaired, repair_penalty = (
                 self._prepare_controller_action(action)
             )
             reward += repair_penalty
             # 'mask' relies on a mask-aware algorithm; an illegal action that still arrives is penalized.
-            status = self._execute_control_flow(action)
+            state_before_control = dict(self.current_state)
+            had_nondeterministic_handler = hasattr(
+                self, '_nondeterministic_assignment_handler'
+            )
+            previous_nondeterministic_handler = getattr(
+                self, '_nondeterministic_assignment_handler', None
+            )
+            if self.action_space_type == 'dict':
+                continuous_values = action['values']
+                self._nondeterministic_assignment_handler = (
+                    lambda var_name: continuous_values[var_name]
+                )
+            try:
+                status = self._execute_control_flow(control_action)
+            finally:
+                if self.action_space_type == 'dict':
+                    if had_nondeterministic_handler:
+                        self._nondeterministic_assignment_handler = previous_nondeterministic_handler
+                    else:
+                        del self._nondeterministic_assignment_handler
             reward += status["reward_delta"]
             if status["terminated"]:
+                self.current_state.clear()
+                self.current_state.update(state_before_control)
+                invalid_action_reward = float(
+                    self.config.get('invalid_action_penalty', -100.0)
+                )
+                if self.action_space_type == 'dict':
+                    attempted_action = action
                 return self._control_flow_failure_step(
-                    status, reward, control_action, attempted_action, action_repaired
+                    status,
+                    invalid_action_reward,
+                    control_action,
+                    attempted_action,
+                    action_repaired,
                 )
         elif self.action_space_type != 'continuous':
             self._debug_print(f"WARNING: Discrete action received but no controlFunc to interpret it. Action: {{action}}")

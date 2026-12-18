@@ -49,6 +49,7 @@ class GymEnvironmentConfig:
     problem: Optional[ProblemConfig] = None
     action_space_type: str = "continuous" # or "discrete"
     action_space_bounds: Dict[str, Any] = field(default_factory=dict) # e.g., {'x': {'min': -1, 'max': 1}}
+    invalid_action_penalty: float = -100.0
     observation_space_type: str = "continuous" # or "discrete"
     observation_space_bounds: Dict[str, Any] = field(default_factory=dict) # e.g., {'x': {'min': -inf, 'max': inf}}
     reward_function_body: str = ""
