@@ -40,3 +40,36 @@ The branch remains an agent-selected discrete action in this slice. Values are c
 - Dict action masking and repair behavior.
 
 These remain follow-up work; this slice does not implement the full specification.
+
+## 2026-12-18 — Branch-specific values
+
+### Goal
+
+Give each complete controller path its own values, so the environment uses only the values belonging to the selected path.
+
+### What changed
+
+- The generator collects nondeterministic assignment names separately for each complete path. A path includes assignments before and after choices as well as assignments inside the chosen branches.
+- Actions now use a fixed dictionary with a `branch` selector and a payload for each path that needs values. For example:
+
+  ```python
+  {
+      "branch": 1,
+      "branch_0": {"a": 0.5},
+      "branch_1": {"b": 0.75},
+  }
+  ```
+
+- In this example, the environment uses `b` and ignores `a` when running path 1. Both payloads must still have valid shapes and values within their declared spaces.
+- Paths with no nondeterministic assignments do not get a payload. If a variable is assigned nondeterministically more than once on one path, its payload currently supplies the same value each time.
+- This changes the initial action format: callers must use `branch_0`, `branch_1`, and so on instead of the former shared `values` dictionary.
+
+### Verification and investigation
+
+- Seven focused controller and action-space tests passed. They cover selected and unselected payloads, combinations of sequential choices, shared assignments, bounds, guard failures, and a path with no continuous values.
+- The `GDelta` mismatch predates the initial Dict-action commit: the fixture specifies `15.0`, but the test expects `40.0`. It was not changed in this slice.
+- Two additional existing tests also fail on the committed baseline: the car2 action-mask test has an unexpected mask, and the car1 test expects a discrete space where the environment produces a Dict. These need separate investigation.
+
+### Remaining work
+
+Branch numbers currently represent **complete flattened paths**, including combinations of nested choices; they are not yet the nested selectors described in the specification. Environment-driven guarded choices, Dict action masking and repair, and general inference of bounds from KyX tests also remain unimplemented.

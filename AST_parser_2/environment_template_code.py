@@ -383,25 +383,30 @@ class KeYmaeraGymEnv(gym.Env):
         action_space_type = self.config.get('action_space_type', 'discrete')
         action_bounds = self.config.get('action_space_bounds', {})
         if action_space_type == 'dict':
-            continuous_bounds = action_bounds.get('values', {})
-            continuous_spaces = {}
-            for var_name, bounds in continuous_bounds.items():
-                low = float(self._evaluate_expression(bounds['min'], {}))
-                high = float(self._evaluate_expression(bounds['max'], {}))
-                continuous_spaces[var_name] = spaces.Box(
-                    low=low,
-                    high=high,
-                    shape=(),
-                    dtype=np.float32,
-                )
+            branch_bounds = action_bounds.get('branches', {})
+            branch_spaces = {}
+            for branch_name, continuous_bounds in branch_bounds.items():
+                continuous_spaces = {}
+                for var_name, bounds in continuous_bounds.items():
+                    low = float(self._evaluate_expression(bounds['min'], {}))
+                    high = float(self._evaluate_expression(bounds['max'], {}))
+                    continuous_spaces[var_name] = spaces.Box(
+                        low=low,
+                        high=high,
+                        shape=(),
+                        dtype=np.float32,
+                    )
+                branch_spaces[branch_name] = spaces.Dict(continuous_spaces)
             self.action_space_type = 'dict'
             self.action_space = spaces.Dict({
                 'branch': spaces.Discrete(
                     action_bounds.get('branch', {}).get('n', num_choices)
                 ),
-                'values': spaces.Dict(continuous_spaces),
+                **branch_spaces,
             })
-            self.action_variable_names = list(continuous_bounds)
+            self.action_variable_names = list(dict.fromkeys(
+                name for bounds in branch_bounds.values() for name in bounds
+            ))
             self._debug_print(
                 f"DEBUG: Action space set to Dict with {num_choices} control paths "
                 f"and continuous variables {{self.action_variable_names}}."
@@ -1453,22 +1458,24 @@ class KeYmaeraGymEnv(gym.Env):
                     raise ValueError(
                         "Dict controller action must contain exactly the generated action-space keys."
                     )
-                values = action.get('values')
-                expected_value_names = set(self.action_space.spaces['values'].spaces)
-                if not isinstance(values, dict) or set(values) != expected_value_names:
-                    raise ValueError(
-                        "Dict controller action has missing or unexpected continuous-value keys."
-                    )
                 branch = action.get('branch')
                 if isinstance(branch, (bool, np.bool_)) or not isinstance(
                     branch, (int, np.integer)
                 ):
                     raise ValueError("Dict controller branch selector must be an integer.")
-                for value in values.values():
-                    if np.asarray(value).shape != () or isinstance(value, (bool, np.bool_)):
+                for branch_name, branch_space in self.action_space.spaces.items():
+                    if branch_name == 'branch':
+                        continue
+                    values = action[branch_name]
+                    if not isinstance(values, dict) or set(values) != set(branch_space.spaces):
                         raise ValueError(
-                            "Dict controller continuous action values must be scalars."
+                            "Dict controller action has missing or unexpected continuous-value keys."
                         )
+                    for value in values.values():
+                        if np.asarray(value).shape != () or isinstance(value, (bool, np.bool_)):
+                            raise ValueError(
+                                "Dict controller continuous action values must be scalars."
+                            )
                 if not self.action_space.contains(action):
                     status = {
                         "terminated": True,
@@ -1496,7 +1503,7 @@ class KeYmaeraGymEnv(gym.Env):
                 self, '_nondeterministic_assignment_handler', None
             )
             if self.action_space_type == 'dict':
-                continuous_values = action['values']
+                continuous_values = action.get(f'branch_{{control_action}}', {})
                 self._nondeterministic_assignment_handler = (
                     lambda var_name: continuous_values[var_name]
                 )

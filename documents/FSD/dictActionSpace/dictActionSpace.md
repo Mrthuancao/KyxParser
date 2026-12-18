@@ -6,7 +6,7 @@ Extend the KyX parser and Gymnasium environment generator to represent control f
 
 ## 2. Current Behavior and Problem
 
-The current Gymnasium parser supports discrete control choices represented with `++`, including nested control functions. Its action space does not yet support continuous values selected through nondeterministic assignments such as `a := *`.
+Before the initial Dict-action implementation, the Gymnasium parser supported discrete control choices represented with `++`, including nested control functions, but not continuous values selected through nondeterministic assignments such as `a := *`.
 
 Without continuous action support, the agent cannot directly choose values for parameters such as acceleration, angular velocity, or curve coordinates.
 
