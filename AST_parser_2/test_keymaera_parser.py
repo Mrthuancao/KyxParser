@@ -1342,6 +1342,52 @@ class TestKeYmaeraParser(unittest.TestCase):
             self.assertEqual(state['yc'], 9.0)
         buffered_env.close()
 
+    def test_car1_safe_curve_paths_both_assign_curve_values(self):
+        variables = ('a', 'w', 'r', 'xc', 'yc', 'xo', 'yo')
+        for fixture in ('main', 'withBound'):
+            with self.subTest(fixture=fixture):
+                model_text = Path(f'test/input/{fixture}/car1.txt').read_text(encoding='utf-8')
+                model = KeYmaeraParser(model_text).parse()
+                code = GymnasiumEnvironmentGenerator('Car1SafeCurve').generate_environment_code(model)
+                namespace = {'__name__': 'car1_safe_curve_test'}
+                exec(compile(code, '<car1-safe-curve>', 'exec'), namespace)
+                env = namespace['KeYmaeraGymEnv']()
+                self.addCleanup(env.close)
+                env._run_continuous_dynamics = lambda action: False
+                env.last_dynamics_failure_reason = None
+                env.config['reward_function_body'] = '0.0'
+                env.config['termination_condition_body'] = 'False'
+                self.assertEqual(env.action_space['branch'].n, 5)
+                for branch, acceleration in ((3, 0.5), (4, -0.5)):
+                    with self.subTest(branch=branch):
+                        self.assertEqual(set(env.action_space[f'branch_{branch}'].spaces), set(variables))
+                        initial_state = {
+                            'x': 10.0, 'y': 10.0, 'v': 0.0, 'dx': -1.0, 'dy': 0.0,
+                            'ep': 0.2, 'b': 1.0, 'A': 1.0, 'W': 1.0, 'V': 1.0,
+                        }
+                        supplied = dict(zip(
+                            variables, (acceleration, 0.0, 1.0, 10.0, 9.0, 0.0, 0.0)
+                        ))
+                        action = env.action_space.sample()
+                        action['branch'] = branch
+                        action[f'branch_{branch}'].update({
+                            name: np.asarray(value, dtype=np.float32)
+                            for name, value in supplied.items()
+                        })
+                        env.current_state.update(initial_state)
+                        _, _, terminated, truncated, _ = env.step(action)
+                        self.assertFalse(terminated)
+                        self.assertFalse(truncated)
+                        self.assertEqual(
+                            {name: env.current_state[name] for name in variables},
+                            supplied,
+                        )
+                        env.current_state.update(initial_state)
+                        action[f'branch_{branch}']['a'] = np.asarray(-acceleration, dtype=np.float32)
+                        _, _, terminated, _, info = env.step(action)
+                        self.assertTrue(terminated)
+                        self.assertEqual(info['invalid_action_reason'], 'test_condition_failed')
+
     def test_train_essential_generates_dynamics_invariant_and_guarded_actions(self):
         model_text = Path('test/input/withBound/train_essential.kyx').read_text(encoding='utf-8')
         generator = GymnasiumEnvironmentGenerator('TrainEssential')

@@ -86,3 +86,9 @@ Branch numbers currently represent **complete flattened paths**, including combi
 The current Car1 source does not wrap its two safe-curve test alternatives in an additional pair of braces. The parser therefore treats them as alternatives between the **entire preceding safe-curve sequence** and the second test block. As a result, flattened path `4` has no action values and can reach the second test block without performing the preceding `a := *`, `w := *`, and other assignments.
 
 An in-memory check showed that wrapping both test alternatives in another block gives paths `3` and `4` the same safe-curve values. The model was not changed: its intended grouping should be confirmed and addressed separately. This concern is distinct from the still-unimplemented environment-driven guarded-choice behavior.
+
+## 2026-12-19 — Grouping the Car1 safety alternatives
+
+- Added outer braces around the pair of safe-curve safety alternatives in both `main/car1.txt` and `withBound/car1.txt`. The curve setup now runs before either alternative.
+- Added a regression test for both models. It checks that both safe-curve paths expose all seven setup values, execute successfully with matching guards, and reject the opposite guard.
+- The test isolates controller behavior by disabling continuous dynamics. Automatic environment-driven selection of the safety alternative remains future work; the agent currently selects the complete path.
