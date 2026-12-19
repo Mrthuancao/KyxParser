@@ -73,3 +73,16 @@ Give each complete controller path its own values, so the environment uses only 
 ### Remaining work
 
 Branch numbers currently represent **complete flattened paths**, including combinations of nested choices; they are not yet the nested selectors described in the specification. Environment-driven guarded choices, Dict action masking and repair, and general inference of bounds from KyX tests also remain unimplemented.
+
+## 2026-12-18 — Car1 and Car2 test follow-up
+
+- Updated the Car1 test to check its `Dict` action space, five path choices, and continuous-value payloads.
+- Updated the two Car2 tests to use the model's `GDelta = 15.0`. With `xg = 50`, the goal area starts at `xr = 35`, so the tests now use `xr = 36` for an inside-goal state. The action-mask test also checks the boundary at `xr = 35`.
+- Increased the test deadline to `T = 300` where a successful Car2 step is expected. With the current constants, `T = 100` violates the model's travel-time invariant after that step.
+- All three updated tests passed.
+
+### Car1 grouping concern
+
+The current Car1 source does not wrap its two safe-curve test alternatives in an additional pair of braces. The parser therefore treats them as alternatives between the **entire preceding safe-curve sequence** and the second test block. As a result, flattened path `4` has no action values and can reach the second test block without performing the preceding `a := *`, `w := *`, and other assignments.
+
+An in-memory check showed that wrapping both test alternatives in another block gives paths `3` and `4` the same safe-curve values. The model was not changed: its intended grouping should be confirmed and addressed separately. This concern is distinct from the still-unimplemented environment-driven guarded-choice behavior.

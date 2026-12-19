@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 import numpy as np
 import sympy
+from gymnasium import spaces
 from pathlib import Path
 from typing import List, Optional, Union, Dict, Any
 import os # Import os module for file path manipulation
@@ -979,7 +980,7 @@ class TestKeYmaeraParser(unittest.TestCase):
         constants = {constant.name: constant.value for constant in generator.config.constants}
         self.assertEqual(
             {name: constants[name] for name in ('ep', 'b', 'A', 'Vmax', 'GDelta')},
-            {'ep': '0.2', 'b': '1.0', 'A': '1.0', 'Vmax': '5.0', 'GDelta': '40.0'},
+            {'ep': '0.2', 'b': '1.0', 'A': '1.0', 'Vmax': '5.0', 'GDelta': '15.0'},
         )
         self.assertEqual(generator.config.action_space_type, 'discrete')
         self.assertEqual(generator.config.action_space_bounds, {'n': 4})
@@ -990,11 +991,11 @@ class TestKeYmaeraParser(unittest.TestCase):
         env = namespace['KeYmaeraGymEnv']()
         self.assertEqual(env.action_space.n, 4)
 
-        env.current_state.update({'xr': 11.0, 'vr': 0.0, 'xg': 50.0, 'ar': 0.0})
+        env.current_state.update({'xr': 36.0, 'vr': 0.0, 'xg': 50.0, 'ar': 0.0})
         self.assertFalse(env._execute_control_flow(0)['terminated'])
         self.assertEqual(env.current_state['ar'], -1.0)
 
-        env.current_state.update({'xr': 11.0, 'vr': 0.0, 'ar': 0.0})
+        env.current_state.update({'xr': 36.0, 'vr': 0.0, 'ar': 0.0})
         self.assertFalse(env._execute_control_flow(1)['terminated'])
         self.assertEqual(env.current_state['ar'], 0.0)
 
@@ -1006,12 +1007,12 @@ class TestKeYmaeraParser(unittest.TestCase):
         self.assertFalse(env._execute_control_flow(3)['terminated'])
         self.assertEqual(env.current_state['ar'], 0.0)
 
-        env.current_state.update({'xr': 0.0, 'vr': 0.0, 'xg': 50.0, 'ar': 0.0, 't': 0.0, 'T': 100.0})
+        env.current_state.update({'xr': 0.0, 'vr': 0.0, 'xg': 50.0, 'ar': 0.0, 't': 0.0, 'T': 300.0})
         _, _, terminated, _, step_info = env.step(2)
         self.assertFalse(terminated)
         self.assertEqual(env.current_state['ar'], 1.0)
 
-        env.current_state.update({'xr': 0.0, 'vr': 0.0, 'xg': 50.0, 'ar': 0.0, 't': 0.0, 'T': 100.0})
+        env.current_state.update({'xr': 0.0, 'vr': 0.0, 'xg': 50.0, 'ar': 0.0, 't': 0.0, 'T': 300.0})
         _, _, terminated, _, step_info = env.step(0)
         self.assertTrue(terminated)
         self.assertEqual(step_info['control_action'], 0)
@@ -1026,15 +1027,17 @@ class TestKeYmaeraParser(unittest.TestCase):
         namespace = {'__name__': 'generated_car2_modes_test'}
         exec(compile(generated_code, '<generated-car2-modes>', 'exec'), namespace)
         env_class = namespace['KeYmaeraGymEnv']
-        outside = {'xr': 0.0, 'vr': 0.0, 'xg': 50.0, 'ar': 0.0, 't': 0.0, 'T': 100.0}
-        inside_moving = {'xr': 20.0, 'vr': 1.0, 'xg': 50.0, 'ar': 0.0, 't': 0.0, 'T': 100.0}
+        outside = {'xr': 0.0, 'vr': 0.0, 'xg': 50.0, 'ar': 0.0, 't': 0.0, 'T': 300.0}
+        inside_moving = {'xr': 36.0, 'vr': 1.0, 'xg': 50.0, 'ar': 0.0, 't': 0.0, 'T': 300.0}
 
         env = env_class()
         env.current_state.update(outside)
         self.assertEqual(env.action_masks().tolist(), [False, False, True, False])
+        env.current_state.update({'xr': 35.0, 'vr': 1.0})
+        self.assertEqual(env.action_masks().tolist(), [False, False, True, False])
         env.current_state.update(inside_moving)
         self.assertEqual(env.action_masks().tolist(), [True, False, False, False])
-        self.assertEqual(env.current_state['xr'], 20.0)
+        self.assertEqual(env.current_state['xr'], 36.0)
         env.close()
 
         env = env_class(config_override={'invalid_action_mode': 'penalize'})
@@ -1293,7 +1296,16 @@ class TestKeYmaeraParser(unittest.TestCase):
         env_class = namespace['KeYmaeraGymEnv']
         env = env_class()
         _, info = env.reset(seed=7)
-        self.assertEqual(env.action_space.n, 5)
+        self.assertIsInstance(env.action_space, spaces.Dict)
+        self.assertEqual(env.action_space['branch'].n, 5)
+        self.assertNotIn('branch_0', env.action_space.spaces)
+        self.assertEqual(set(env.action_space['branch_1'].spaces), {'r', 'xc', 'yc'})
+        self.assertEqual(set(env.action_space['branch_2'].spaces), {'r', 'xc', 'yc'})
+        self.assertEqual(
+            set(env.action_space['branch_3'].spaces),
+            {'a', 'w', 'r', 'xc', 'yc', 'xo', 'yo'},
+        )
+        self.assertTrue(env.action_space.contains(env.action_space.sample()))
         self.assertEqual(len(env.control_choice_paths), 5)
         first_path_status = env._execute_control_flow(0)
         self.assertFalse(first_path_status['terminated'])
