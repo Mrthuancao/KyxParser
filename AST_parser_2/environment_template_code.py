@@ -1267,8 +1267,12 @@ class KeYmaeraGymEnv(gym.Env):
         self._debug_print(f"DEBUG: _run_continuous_dynamics returning False (solver success, no domain violation).")
         return False
 
-    def action_masks(self):
-        \"\"\"Boolean mask of controller choice paths whose guards hold in the current state.\"\"\"
+    def action_masks(self, values=None):
+        \"\"\"Return enabled choices; guarded choices require proposed continuous values.\"\"\"
+        if self.action_space_type == 'guarded':
+            return self._simple_guarded_action_mask(values)
+        if values is not None:
+            raise ValueError("Proposed values are supported only for guarded action masks.")
         if self.action_space_type != 'discrete' or not self.control_flow_program_ast:
             return np.ones(getattr(self.action_space, 'n', 1), dtype=bool)
         saved_state = dict(self.current_state)
@@ -1286,6 +1290,42 @@ class KeYmaeraGymEnv(gym.Env):
             # No legal choice: let the environment report the failed guard instead of hiding it.
             mask[:] = True
         return mask
+
+    def _simple_guarded_action_mask(self, values):
+        value_space = self.action_space.spaces['values']
+        if not isinstance(values, dict) or set(values) != set(value_space.spaces):
+            raise ValueError("Guarded action masks require exactly the continuous-value keys.")
+        if any(
+            np.asarray(value).shape != () or isinstance(value, (bool, np.bool_))
+            for value in values.values()
+        ) or not value_space.contains(values):
+            raise ValueError("Guarded action mask values must be valid scalars within the action space.")
+
+        saved_state = dict(self.current_state)
+        had_handler = hasattr(self, '_nondeterministic_assignment_handler')
+        previous_handler = getattr(self, '_nondeterministic_assignment_handler', None)
+        self._nondeterministic_assignment_handler = lambda name: values[name]
+        try:
+            for command in self.guarded_prefix:
+                status = self._execute_controller_node(command)
+                if status["terminated"]:
+                    raise ValueError(
+                        f"Cannot calculate guarded action mask: prefix failed ({{status['info']}})."
+                    )
+            prefix_state = dict(self.current_state)
+            mask = np.zeros(len(self.guarded_alternatives), dtype=bool)
+            for index, commands in enumerate(self.guarded_alternatives):
+                self.current_state.clear()
+                self.current_state.update(prefix_state)
+                mask[index] = not self._execute_controller_test(commands[0])["terminated"]
+            return mask
+        finally:
+            self.current_state.clear()
+            self.current_state.update(saved_state)
+            if had_handler:
+                self._nondeterministic_assignment_handler = previous_handler
+            else:
+                del self._nondeterministic_assignment_handler
 
     def _execute_control_flow(self, action_choice: int) -> Dict[str, Any]:
         \"\"\"

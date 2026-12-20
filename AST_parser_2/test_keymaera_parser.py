@@ -499,6 +499,66 @@ class TestKeYmaeraParser(unittest.TestCase):
     def _guarded_choice_action(branch, value):
         return {'branch': branch, 'values': {'a': np.asarray(value, dtype=np.float32)}}
 
+    def test_guarded_choice_mask_uses_proposed_values_and_only_leading_guards(self):
+        env = self._make_guarded_choice_env()
+        original_state = dict(env.current_state)
+        for value, expected in ((0.5, [True, False]), (-0.5, [False, True]),
+                                (0.9, [True, False])):
+            with self.subTest(value=value):
+                values = self._guarded_choice_action(0, value)['values']
+                self.assertEqual(env.action_masks(values).tolist(), expected)
+                self.assertEqual(env.current_state, original_state)
+
+        overlapping = self._GUARDED_CHOICE_MODEL.replace('?a < 0;', '?a <= 1;')
+        env = self._make_guarded_choice_env(overlapping)
+        self.assertEqual(env.action_masks(self._guarded_choice_action(0, 0.5)['values']).tolist(),
+                         [True, True])
+
+        unmatched = self._GUARDED_CHOICE_MODEL.replace('?a < 0;', '?a < -0.25;')
+        env = self._make_guarded_choice_env(unmatched)
+        self.assertEqual(env.action_masks(self._guarded_choice_action(0, -0.125)['values']).tolist(),
+                         [False, False])
+
+    def test_guarded_choice_mask_runs_prefix_without_changing_state(self):
+        model_text = self._GUARDED_CHOICE_MODEL.replace(
+            'a := *;', 'x := 0.25; a := *; ?x > 0;'
+        ).replace('?a >= 0;', '?a >= x;')
+        env = self._make_guarded_choice_env(model_text)
+        original_handler = lambda name: -1.0
+        env._nondeterministic_assignment_handler = original_handler
+        values = self._guarded_choice_action(0, 0.5)['values']
+        self.assertEqual(env.action_masks(values).tolist(), [True, False])
+        self.assertEqual((env.current_state['a'], env.current_state['x']), (0.0, 0.0))
+        self.assertIs(env._nondeterministic_assignment_handler, original_handler)
+
+    def test_guarded_choice_mask_rejects_bad_values_and_restores_state_on_errors(self):
+        env = self._make_guarded_choice_env()
+        for values in (None, {}, {'a': np.asarray(2.0, dtype=np.float32)}):
+            with self.subTest(values=values):
+                with self.assertRaises(ValueError):
+                    env.action_masks(values)
+        model_text = self._GUARDED_CHOICE_MODEL.replace('?a >= 0;', '?1/a > 0;')
+        env = self._make_guarded_choice_env(model_text)
+        env.current_state['a'] = 0.5
+        with self.assertRaisesRegex(RuntimeError, 'Error evaluating expression'):
+            env.action_masks(self._guarded_choice_action(0, 0.0)['values'])
+        self.assertEqual((env.current_state['a'], env.current_state['x']), (0.5, 0.0))
+        self.assertFalse(hasattr(env, '_nondeterministic_assignment_handler'))
+
+        model_text = self._GUARDED_CHOICE_MODEL.replace('a := *;', 'a := *; ?a < 0;')
+        env = self._make_guarded_choice_env(model_text)
+        with self.assertRaisesRegex(ValueError, 'prefix failed'):
+            env.action_masks(self._guarded_choice_action(0, 0.5)['values'])
+        self.assertEqual((env.current_state['a'], env.current_state['x']), (0.0, 0.0))
+
+    def test_guarded_choice_mask_does_not_replace_final_validation(self):
+        env = self._make_guarded_choice_env()
+        values = self._guarded_choice_action(0, 0.5)['values']
+        self.assertEqual(env.action_masks(values).tolist(), [True, False])
+        _, _, terminated, _, info = env.step(self._guarded_choice_action(0, -0.5))
+        self.assertTrue(terminated)
+        self.assertEqual(info['invalid_action_reason'], 'test_condition_failed')
+
     def test_guarded_choice_executes_selected_valid_branch(self):
         env = self._make_guarded_choice_env()
         self.assertEqual(set(env.action_space.spaces), {'branch', 'values'})

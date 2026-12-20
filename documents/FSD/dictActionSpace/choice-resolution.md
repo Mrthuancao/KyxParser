@@ -16,7 +16,7 @@ Unsupported mode values must produce a clear configuration error.
 
 Masking is a separate setting, not another `control_choice_mode`. It is planned to be enabled by default for choices eligible for guarded handling. Developers can disable it to evaluate an agent without a mask, without changing `control_choice_mode` or `invalid_action_mode`. The setting and agent-facing interface remain to be defined.
 
-The current implementation defaults to `agent`. Its opt-in `guarded` mode supports only a simple controller with a final two-branch, test-led choice; see the [implementation diary](../../note/12-17-2026/dict_action_space_implementation.md). Masking, general guarded choices, and `hybrid` mode are not implemented yet.
+The current implementation defaults to `agent`. Its opt-in `guarded` mode supports only a simple controller with a final two-branch, test-led choice; see the [implementation diary](../../note/12-17-2026/dict_action_space_implementation.md). A mask preview is available for that limited controller, but automatic mask-aware selection, a masking setting, general guarded choices, and `hybrid` mode are not implemented yet.
 
 ## Eligible Test-Led Choice Chains
 
@@ -43,6 +43,8 @@ A choice that does not match this structure retains agent-mode behavior; the par
 Guarded choices retain a `Discrete` action field because the agent must select an alternative, including when exactly one is enabled.
 
 The mask covers leading guards only; it does not certify that later safety tests will pass or make arbitrary continuous values safe. The agent integration must consume the mask before selecting a branch: a Gymnasium `Dict` space alone does not enforce it. The system must not silently claim masking is protecting an agent that cannot consume it. The mask interface must account for the values and controller prefix needed to evaluate each guard, including nested choices, without changing live state. Its exact API and handling of choices whose required values are not yet available remain design work.
+
+For the current simple guarded controller, callers can use `env.action_masks(values)` before selecting a branch, where `values` has the same keys and scalar values as the action's `values` field. It returns a Boolean array in branch order, including all `False` when no guard passes; callers must not select from that mask. Invalid values or a failed prefix raise a `ValueError`, and evaluation errors are surfaced. This preview does not select an action, terminate an episode, or make an agent consume the mask. `step()` continues to validate the final action.
 
 ## Example
 

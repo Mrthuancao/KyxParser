@@ -55,7 +55,7 @@ The detailed requirements are in:
 - Converting arbitrary complex predicates into `Box` bounds. Complex guards remain available for runtime validation; broader constraint-to-bound conversion is future work.
 - Directly masking continuous action values. The planned mask identifies enabled discrete branches for proposed continuous values; it does not guarantee those values satisfy later safety tests.
 
-Branch masking is not implemented yet. Until it is supported and consumed by the agent, invalid actions use the termination, penalty, or configured repair behavior in [Invalid Action Handling](./invalid-action-handling.md).
+A mask preview is implemented for the current simple guarded controller only; mask-aware agent integration and the planned default setting are not implemented yet. Until a mask is consumed by the agent, invalid actions use the termination, penalty, or configured repair behavior in [Invalid Action Handling](./invalid-action-handling.md).
 
 ## 6. Verification Summary
 

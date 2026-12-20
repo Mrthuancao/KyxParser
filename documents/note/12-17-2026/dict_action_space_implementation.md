@@ -115,3 +115,10 @@ The automatic branch selection described in this entry was superseded by the gua
 - A failed later safety test or out-of-space action is rejected, not repaired. If no branch is enabled, repair cannot proceed and the action is rejected.
 - A guard-evaluation exception is surfaced and the pre-controller state is restored.
 - The slice remains limited to a final two-branch, test-led choice; `guarded` is still not the implementation default, and Car1's nested choices are not yet supported.
+
+## 2026-12-20 — Simple guarded mask preview
+
+- Added `action_masks(values)` for the existing simple guarded controller. It runs the controller prefix with the proposed continuous values, then evaluates the leading guard of each branch.
+- The result is a Boolean array in branch order. An all-false mask means no branch is enabled; later safety tests are not included. The preview restores the state and the previous nondeterministic assignment handler, including on errors.
+- Missing, malformed, or out-of-space values and failed prefix tests raise errors. The final action is still validated by `step()`; masks do not automatically constrain the agent.
+- Existing discrete `action_masks()` behavior remains unchanged. Guarded masking settings, mask-aware agents, nested choices, and the planned masking default remain future work.
