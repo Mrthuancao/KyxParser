@@ -1189,7 +1189,7 @@ End.
 
     def test_parse_nested_quantifiers_in_cruise_control_stability_problem(self):
         model_path = (
-            Path(__file__).resolve().parents[1]
+            Path(__file__).resolve().parents[2]
             / "test"
             / "input"
             / "withBound"

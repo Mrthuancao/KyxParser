@@ -24,7 +24,7 @@ The branch remains an agent-selected discrete action in this slice. Values are c
 - [Generator](../../../AST_parser_2/generator_core.py)
 - [Generated environment behavior](../../../AST_parser_2/environment_template_code.py)
 - [Penalty configuration](../../../AST_parser_2/pyast_config.py)
-- [Focused controller integration tests](../../../AST_parser_2/test_controller_actions.py)
+- [Focused controller integration tests](../../../AST_parser_2/tests/test_controller_actions.py)
 
 ### Verification
 

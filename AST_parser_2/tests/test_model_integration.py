@@ -571,7 +571,7 @@ class TestModelIntegration(unittest.TestCase):
 
     def test_generator_simulates_quantified_cruise_control_modal_program(self):
         model_path = (
-            Path(__file__).resolve().parents[1]
+            Path(__file__).resolve().parents[2]
             / "test"
             / "input"
             / "withBound"
@@ -649,7 +649,7 @@ class TestModelIntegration(unittest.TestCase):
 
     def test_cruise_control_annotations_drive_simulation_reward_and_safety(self):
         model_path = (
-            Path(__file__).resolve().parents[1]
+            Path(__file__).resolve().parents[2]
             / "test"
             / "input"
             / "withBound"
