@@ -24,7 +24,7 @@ The branch remains an agent-selected discrete action in this slice. Values are c
 - [Generator](../../../AST_parser_2/generator_core.py)
 - [Generated environment behavior](../../../AST_parser_2/environment_template_code.py)
 - [Penalty configuration](../../../AST_parser_2/pyast_config.py)
-- [Focused integration test](../../../AST_parser_2/test_keymaera_parser.py)
+- [Focused controller integration tests](../../../AST_parser_2/test_controller_actions.py)
 
 ### Verification
 
@@ -122,3 +122,9 @@ The automatic branch selection described in this entry was superseded by the gua
 - The result is a Boolean array in branch order. An all-false mask means no branch is enabled; later safety tests are not included. The preview restores the state and the previous nondeterministic assignment handler, including on errors.
 - Missing, malformed, or out-of-space values and failed prefix tests raise errors. The final action is still validated by `step()`; masks do not automatically constrain the agent.
 - Existing discrete `action_masks()` behavior remains unchanged. Guarded masking settings, mask-aware agents, nested choices, and the planned masking default remain future work.
+
+## 2026-12-20 — Test organization
+
+- Split the parser test module into parser, controller, guarded-choice, environment-runtime, and model-integration test modules under `AST_parser_2`.
+- Extracted model fixtures and named assertion helpers to keep functions within the repository's 40-line limit while preserving the original test assertions.
+- The suite contains the same 57 tests. Its two pre-existing failures are the bare-constant test, whose model lacks a theorem name, and the formula-expression test, whose expected top-level operator differs from the parser result.
