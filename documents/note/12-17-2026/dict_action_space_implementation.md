@@ -92,3 +92,26 @@ An in-memory check showed that wrapping both test alternatives in another block 
 - Added outer braces around the pair of safe-curve safety alternatives in both `main/car1.txt` and `withBound/car1.txt`. The curve setup now runs before either alternative.
 - Added a regression test for both models. It checks that both safe-curve paths expose all seven setup values, execute successfully with matching guards, and reject the opposite guard.
 - The test isolates controller behavior by disabling continuous dynamics. Automatic environment-driven selection of the safety alternative remains future work; the agent currently selects the complete path.
+
+## 2026-12-19 — Choice-mode default decision
+
+The specification initially set `guarded` as the planned default with environment-selected test-led choices. This decision was later revised; see the guarded selection and repair entry below.
+
+## 2026-12-19 — Initial guarded-choice slice
+
+The automatic branch selection described in this entry was superseded by the guarded selection and repair entry below.
+
+- Added an opt-in `control_choice_mode='guarded'` for a small controller: optional assignments and tests followed by one two-branch choice, with a leading test on each branch. Agent-supplied values must be assigned before the choice; branch commands may contain tests and deterministic assignments.
+- The action contains `values` but no choice selector. The environment checks leading tests in source order and executes the first matching branch. If its later safety test fails, the action is rejected rather than trying the other branch. If no leading test passes, the action is rejected.
+- Unsupported guarded controller shapes and `hybrid` mode raise a configuration error rather than silently selecting a different behavior.
+- Added a small-model test covering both paths, failed safety checks, overlapping and unmatched guards, invalid actions, and explicit `agent` mode.
+- Eight focused guarded-choice and controller regression tests passed.
+- This is not the full specification: nested or longer guarded choice chains, an untested final `else`, nondeterministic assignments inside alternatives, and agent-selected choices mixed with guarded choices are not supported. Car1 is not supported by this slice. The current default remains `agent` until guarded choice support is complete.
+
+## 2026-12-19 — Guarded selection and repair
+
+- Revised the choice behavior: the agent selects the branch, and the environment checks its leading guard. This applies even when only one branch is enabled; when several are enabled, the agent can choose among them.
+- In the initial opt-in guarded slice, actions now contain `branch` and `values`. A disabled selection is rejected by default. With `invalid_action_mode='repair'`, the environment instead selects the first enabled branch and reports the repair; `repair_penalty` optionally adjusts the reward.
+- A failed later safety test or out-of-space action is rejected, not repaired. If no branch is enabled, repair cannot proceed and the action is rejected.
+- A guard-evaluation exception is surfaced and the pre-controller state is restored.
+- The slice remains limited to a final two-branch, test-led choice; `guarded` is still not the implementation default, and Car1's nested choices are not yet supported.

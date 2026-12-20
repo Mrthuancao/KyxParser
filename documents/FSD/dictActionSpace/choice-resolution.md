@@ -1,6 +1,6 @@
 # Choice Resolution
 
-This specification defines whether each `++` alternative is selected by the agent or resolved by the environment.
+This specification defines how the agent selects `++` alternatives and how the environment checks their guards.
 
 ## Configuration
 
@@ -8,32 +8,41 @@ Expose `control_choice_mode` as an environment configuration setting:
 
 | Mode | Behavior |
 | --- | --- |
-| `agent` | The agent selects every `++` alternative. This is the default and preserves current behavior. |
-| `guarded` | At any nesting level, eligible test-led choice chains are resolved by the environment. Other choices remain agent-selected. |
-| `hybrid` | The agent selects top-level alternatives. Eligible test-led choices nested inside the selected alternative are resolved by the environment. Other nested choices remain agent-selected. |
+| `agent` | The agent selects every `++` alternative; tests execute normally on the selected path. |
+| `guarded` | **Planned default.** The agent selects every alternative; the environment checks eligibility for test-led choices at any nesting level and handles disabled selections according to `invalid_action_mode`. |
+| `hybrid` | Planned mode: the agent selects every alternative; guarded eligibility handling applies to eligible nested choices while top-level choices retain agent-mode behavior. |
 
 Unsupported mode values must produce a clear configuration error.
 
+Masking is a separate setting, not another `control_choice_mode`. It is planned to be enabled by default for choices eligible for guarded handling. Developers can disable it to evaluate an agent without a mask, without changing `control_choice_mode` or `invalid_action_mode`. The setting and agent-facing interface remain to be defined.
+
+The current implementation defaults to `agent`. Its opt-in `guarded` mode supports only a simple controller with a final two-branch, test-led choice; see the [implementation diary](../../note/12-17-2026/dict_action_space_implementation.md). Masking, general guarded choices, and `hybrid` mode are not implemented yet.
+
 ## Eligible Test-Led Choice Chains
 
-A `++` chain is eligible for environment resolution when:
+A `++` chain is eligible for guarded handling when:
 
 - Every alternative before the last begins with a test (`? condition;`).
 - The last alternative either begins with a test or has no leading test and acts as an optional `else`.
 
-The environment checks test-led alternatives in source order and follows the first one whose leading test passes. An untested final alternative is followed only when none of the earlier tests pass. If every alternative has a test and none passes, the choice has no enabled path.
+The agent selects an alternative, even when only one alternative is enabled. A test-led alternative is enabled when its leading test passes. An untested final `else` is enabled only when none of the earlier leading tests pass. If no alternative is enabled, the action is invalid.
 
-A choice that does not match this structure remains agent-selected; the parser must not guess that it is an `if` chain. In particular, a non-final alternative without a leading test makes the chain ineligible for automatic resolution.
+A choice that does not match this structure retains agent-mode behavior; the parser must not guess that it is an `if` chain.
 
-## Guard Semantics
+## Masking and Guard Semantics
 
-- The test at the start of an alternative determines whether that alternative is eligible.
+- The test at the start of an alternative determines whether that alternative is enabled.
+- In mask mode, the agent proposes the values needed to evaluate the guards before selecting an alternative. The environment evaluates the guards against the current state and proposed values, then provides a mask identifying the enabled alternatives.
+- A mask-aware agent uses that mask to select an enabled alternative. The mask must not change the environment state or execute an alternative. If no alternative is enabled, the action is rejected; the agent must not be asked to choose from an all-disabled mask.
+- If multiple alternatives are enabled, the agent's selection decides which one runs.
+- The environment validates the final action against the actual state and values. If masking is disabled or fails to prevent a disabled selection, `penalize` mode rejects the action; `repair` mode selects the first enabled alternative in source order. The default is `penalize`.
 - Remaining tests and commands in the selected alternative execute normally.
 - If a later test in the selected alternative fails, the environment does not try another alternative in the chain.
-- If multiple leading tests pass, source order determines the selected path.
-- If no path is enabled, report an invalid control-flow execution using the behavior in [Invalid Action Handling](./invalid-action-handling.md).
+- If no path is enabled, the action is rejected even in repair mode. See [Invalid Action Handling](./invalid-action-handling.md).
 
-The environment-resolved choice is not represented by a `Discrete` action field. In `agent` mode, the same choice is represented as an agent-selectable discrete choice, and all relevant tests are still validated.
+Guarded choices retain a `Discrete` action field because the agent must select an alternative, including when exactly one is enabled.
+
+The mask covers leading guards only; it does not certify that later safety tests will pass or make arbitrary continuous values safe. The agent integration must consume the mask before selecting a branch: a Gymnasium `Dict` space alone does not enforce it. The system must not silently claim masking is protecting an agent that cannot consume it. The mask interface must account for the values and controller prefix needed to evaluate each guard, including nested choices, without changing live state. Its exact API and handling of choices whose required values are not yet available remain design work.
 
 ## Example
 
@@ -51,12 +60,22 @@ The following is an eligible test-led chain:
 }
 ```
 
-The environment evaluates the first test in each alternative. Since these tests are complementary, one selects the path. The second test is then checked as a guard for that selected path. The agent does not choose between these two alternatives in `guarded` or `hybrid` mode.
+In mask mode, after the agent proposes `a`, the environment uses the current state and that value to mask out alternatives whose first test fails. The agent chooses an enabled alternative, and the second test is checked as a safety condition. If an invalid selection still reaches the environment, it is penalized or repaired according to the configured mode.
 
 ## Acceptance Criteria
 
 - `agent`, `guarded`, and `hybrid` produce the specified selectors and execution behavior.
-- `agent` remains the default.
-- Eligible chains resolve deterministically in source order.
-- Ineligible or unmatched choices do not silently become environment-selected.
+- Omitting `control_choice_mode` uses `guarded`, including for eligible top-level choices.
+- Explicit `agent` mode preserves agent-selected choice behavior.
+- Masking is enabled by default and can be disabled independently for unmasked evaluation.
+- Disabling masking does not disable final guard and safety validation or change the configured penalty or repair behavior.
+- When masking is enabled, guard-dependent values are proposed before the branch is selected, and the agent receives a mask for the current state and those values without mutating the state.
+- An agent that cannot consume the mask is not silently reported as protected by masking.
+- A mask-aware agent can select any enabled alternative, including the sole enabled alternative, and is not asked to choose when none are enabled.
+- The final action is validated even after masking; stale or ignored masks cannot bypass invalid-action handling.
+- A passing guard mask does not bypass later safety tests.
+- When several guards pass, the agent can select any enabled alternative.
+- A disabled selection is penalized by default; repair mode chooses the first enabled alternative in source order.
+- A single enabled alternative must still be selected by the agent.
+- Ineligible choices retain agent-mode behavior.
 - No-enabled-path and test-evaluation failures are reported consistently.

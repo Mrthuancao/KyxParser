@@ -9,14 +9,25 @@ An action is invalid when, for example:
 - It selects a branch whose guard fails.
 - A required test in the selected path fails.
 - A required guard cannot be evaluated safely.
-- An environment-resolved choice has no enabled path.
+- A guarded choice has no enabled path.
 - A correctly structured action contains a value outside its declared `Box` or `Discrete` space.
 
-The environment must not execute assignments from an invalid path and must not silently replace or repair the agent's action.
+The environment must not retain state changes from a rejected action. It must not silently replace or repair the agent's action.
+
+## Invalid-Selection Modes
+
+When masking is enabled, the environment first provides guard eligibility so a mask-aware agent can avoid disabled selections. The final action must still be validated, including when a mask is stale or ignored. Masking does not replace later safety checks. Disabling masking for evaluation leaves this validation and the configured invalid-action behavior in place.
+
+For a selected guarded branch whose leading test fails:
+
+- `invalid_action_mode='penalize'` is the planned default. Reject the action and apply the invalid-action penalty.
+- `invalid_action_mode='repair'` selects the first enabled branch in source order. Report the original action and replacement, and apply the configurable `repair_penalty` (default `0.0`).
+
+Repair applies only to a disabled branch selection. If no branch is enabled, a later safety test fails, or a value is outside its declared space, reject the action. Do not retry another branch after a later test fails. Structurally malformed actions remain validation errors.
 
 ## Gymnasium Step Result
 
-For a semantic control-flow failure:
+For a semantic control-flow failure that is not repaired:
 
 - Return `terminated=True`.
 - Return `truncated=False`.
@@ -38,14 +49,16 @@ For a semantic invalid-action termination, include:
 | `invalid_action_reason` | Human-readable explanation, including the failed or unevaluable guard when available. |
 | `attempted_action` | The original action supplied by the agent. |
 | `selected_branch` | The selected branch path, when available. |
-| `action_repaired` | `False`. |
+| `action_repaired` | Whether the environment replaced a disabled selection before the failure. |
 
 These fields must be present for semantic invalid-action failures; values may be `None` only when the corresponding information cannot be determined.
 
+For a successful repair, include `attempted_action`, the replacement `control_action`, and `action_repaired=True` in `info`. If a repaired branch later fails a safety test, report the repair and reject the action.
+
 ## Acceptance Criteria
 
-- Invalid actions terminate without executing their assignments.
+- Rejected actions terminate without retaining their assignments.
 - The configured penalty is returned, including when overridden or set to zero.
 - The Gymnasium flags are exactly `terminated=True` and `truncated=False`.
 - Diagnostics identify the action and why it failed.
-- Invalid actions are never silently resampled, repaired, or replaced.
+- Disabled selections are repaired only when explicitly configured, and the repair is reported.

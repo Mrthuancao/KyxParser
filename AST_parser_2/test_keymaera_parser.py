@@ -456,6 +456,160 @@ class TestKeYmaeraParser(unittest.TestCase):
         self.assertFalse(truncated)
         self.assertEqual(env.current_state['a'], 3.0)
 
+    _GUARDED_CHOICE_MODEL = '''
+        Theorem "guarded choice"
+        Definitions
+            HP controlFunc ::= {
+                a := *;
+                {
+                    { ?a >= 0; ?a < 0.75; x := 1; }
+                    ++
+                    { ?a < 0; ?a > -0.75; x := 2; }
+                }
+            };
+        End.
+        ProgramVariables
+            // @var: bound=[-1:1]
+            Real a;
+            Real x;
+        End.
+        Problem
+            a = 0 & x = 0 -> [{x' = 0}] true
+        End.
+        '''
+
+    def _make_guarded_choice_env(self, model_text=None, **config):
+        if model_text is None:
+            model_text = self._GUARDED_CHOICE_MODEL
+        model = KeYmaeraParser(model_text).parse()
+        code = GymnasiumEnvironmentGenerator('GuardedChoice').generate_environment_code(model)
+        namespace = {'__name__': 'guarded_choice_test'}
+        exec(compile(code, '<guarded-choice>', 'exec'), namespace)
+        config.setdefault('control_choice_mode', 'guarded')
+        env = namespace['KeYmaeraGymEnv'](config_override=config)
+        self.addCleanup(env.close)
+        env._run_continuous_dynamics = lambda action: False
+        env.last_dynamics_failure_reason = None
+        env.config['reward_function_body'] = '0.0'
+        env.config['termination_condition_body'] = 'False'
+        env.current_state.update({'a': 0.0, 'x': 0.0})
+        return env
+
+    @staticmethod
+    def _guarded_choice_action(branch, value):
+        return {'branch': branch, 'values': {'a': np.asarray(value, dtype=np.float32)}}
+
+    def test_guarded_choice_executes_selected_valid_branch(self):
+        env = self._make_guarded_choice_env()
+        self.assertEqual(set(env.action_space.spaces), {'branch', 'values'})
+        self.assertEqual(env.action_space['branch'].n, 2)
+        self.assertEqual(set(env.action_space['values'].spaces), {'a'})
+
+        for branch, value, expected in ((0, 0.5, 1.0), (1, -0.5, 2.0)):
+            with self.subTest(value=value):
+                env.current_state.update({'a': 0.0, 'x': 0.0})
+                action = self._guarded_choice_action(branch, value)
+                self.assertTrue(env.action_space.contains(action))
+                _, _, terminated, truncated, _ = env.step(action)
+                self.assertFalse(terminated)
+                self.assertFalse(truncated)
+                self.assertEqual(env.current_state['a'], value)
+                self.assertEqual(env.current_state['x'], expected)
+
+    def test_guarded_choice_rejects_failed_safety_test(self):
+        env = self._make_guarded_choice_env()
+        _, reward, terminated, truncated, info = env.step(self._guarded_choice_action(0, 0.9))
+        self.assertEqual((reward, terminated, truncated), (-100.0, True, False))
+        self.assertEqual(info['invalid_action_reason'], 'test_condition_failed')
+        self.assertEqual((env.current_state['a'], env.current_state['x']), (0.0, 0.0))
+
+    def test_guarded_choice_agent_mode_retains_branch_selector(self):
+        agent_env = self._make_guarded_choice_env(control_choice_mode='agent')
+        self.assertEqual(agent_env.action_space['branch'].n, 2)
+
+    def test_guarded_choice_validates_action_structure_and_bounds(self):
+        env = self._make_guarded_choice_env()
+        with self.assertRaisesRegex(ValueError, 'exactly the generated action-space keys'):
+            env.step({'branch': 0})
+        _, _, terminated, _, info = env.step(self._guarded_choice_action(0, 2.0))
+        self.assertTrue(terminated)
+        self.assertEqual(info['invalid_action_reason'], 'action_value_outside_space')
+
+    def test_guarded_choice_allows_agent_to_choose_between_matching_guards(self):
+        model_text = self._GUARDED_CHOICE_MODEL.replace('?a < 0;', '?a <= 1;')
+        env = self._make_guarded_choice_env(model_text)
+        for branch, expected in ((0, 1.0), (1, 2.0)):
+            with self.subTest(branch=branch):
+                env.current_state.update({'a': 0.0, 'x': 0.0})
+                _, _, terminated, _, _ = env.step(self._guarded_choice_action(branch, 0.5))
+                self.assertFalse(terminated)
+                self.assertEqual(env.current_state['x'], expected)
+
+    def test_guarded_choice_does_not_retry_after_failed_safety_test(self):
+        model_text = self._GUARDED_CHOICE_MODEL.replace('?a < 0;', '?a <= 1;')
+        env = self._make_guarded_choice_env(model_text)
+        _, _, terminated, _, info = env.step(self._guarded_choice_action(0, 0.9))
+        self.assertTrue(terminated)
+        self.assertEqual(info['invalid_action_reason'], 'test_condition_failed')
+        self.assertEqual(env.current_state['x'], 0.0)
+
+    def test_guarded_choice_repair_rejects_when_no_guard_passes(self):
+        model_text = self._GUARDED_CHOICE_MODEL.replace('?a < 0;', '?a < -0.25;')
+        env = self._make_guarded_choice_env(model_text, invalid_action_mode='repair')
+        _, _, terminated, _, info = env.step(self._guarded_choice_action(0, -0.125))
+        self.assertTrue(terminated)
+        self.assertEqual(info['invalid_action_reason'], 'no_enabled_control_choice')
+        self.assertEqual((env.current_state['a'], env.current_state['x']), (0.0, 0.0))
+
+    def test_guarded_choice_penalizes_disabled_selection(self):
+        env = self._make_guarded_choice_env(invalid_action_penalty=-7.0)
+        _, reward, terminated, truncated, info = env.step(self._guarded_choice_action(0, -0.5))
+        self.assertEqual((reward, terminated, truncated), (-7.0, True, False))
+        self.assertEqual(info['invalid_action_reason'], 'test_condition_failed')
+        self.assertFalse(info['action_repaired'])
+        self.assertEqual((env.current_state['a'], env.current_state['x']), (0.0, 0.0))
+
+    def test_guarded_choice_repairs_disabled_selection(self):
+        env = self._make_guarded_choice_env(
+            invalid_action_mode='repair', repair_penalty=-5.0
+        )
+        disabled = self._guarded_choice_action(0, -0.5)
+        _, reward, terminated, truncated, info = env.step(disabled)
+        self.assertEqual((reward, terminated, truncated), (-5.0, False, False))
+        self.assertEqual((env.current_state['a'], env.current_state['x']), (-0.5, 2.0))
+        self.assertEqual(info['attempted_action'], disabled)
+        self.assertEqual(info['control_action'], 1)
+        self.assertTrue(info['action_repaired'])
+
+    def test_guarded_choice_rejects_unsafe_repair(self):
+        env = self._make_guarded_choice_env(invalid_action_mode='repair')
+        _, reward, terminated, truncated, info = env.step(self._guarded_choice_action(0, -0.9))
+        self.assertEqual((reward, terminated, truncated), (-100.0, True, False))
+        self.assertEqual(info['invalid_action_reason'], 'test_condition_failed')
+        self.assertTrue(info['action_repaired'])
+        self.assertEqual((env.current_state['a'], env.current_state['x']), (0.0, 0.0))
+
+    def test_guarded_choice_does_not_repair_out_of_range_branch(self):
+        env = self._make_guarded_choice_env(invalid_action_mode='repair')
+        _, _, terminated, _, info = env.step(self._guarded_choice_action(2, 0.5))
+        self.assertTrue(terminated)
+        self.assertFalse(info['action_repaired'])
+
+    def test_guarded_choice_rejects_unsupported_controller_and_mode(self):
+        model_text = self._GUARDED_CHOICE_MODEL.replace('?a < 0;', 'x := 2; ?a < 0;')
+        with self.assertRaisesRegex(ValueError, 'both branches to begin with a test'):
+            self._make_guarded_choice_env(model_text)
+        with self.assertRaisesRegex(ValueError, 'Unsupported control_choice_mode'):
+            self._make_guarded_choice_env(control_choice_mode='hybrid')
+
+    def test_guarded_choice_restores_state_after_guard_evaluation_error(self):
+        model_text = self._GUARDED_CHOICE_MODEL.replace('?a >= 0;', '?1/a > 0;')
+        env = self._make_guarded_choice_env(model_text)
+        env.current_state['a'] = 0.5
+        with self.assertRaisesRegex(RuntimeError, 'Error evaluating expression'):
+            env.step(self._guarded_choice_action(0, 0.0))
+        self.assertEqual((env.current_state['a'], env.current_state['x']), (0.5, 0.0))
+
     def test_continuous_dynamics_domain_and_solver_failures(self):
         model_text = '''
         Theorem "continuous dynamics"

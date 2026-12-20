@@ -18,6 +18,7 @@ The target capability combines:
 - `Box` spaces for continuous nondeterministic assignments.
 - Nested `Dict` spaces for branch-specific and nested actions.
 - Configurable selection behavior for `++` choices.
+- Guard-based branch masks, enabled by default for agents that support masked selection and configurable for unmasked evaluation.
 - Runtime validation of the selected path against KyX tests.
 - Configurable penalty and diagnostics when an action is invalid.
 
@@ -31,10 +32,12 @@ The detailed requirements are in:
 
 ## 4. Cross-Cutting Defaults
 
-- `control_choice_mode` defaults to `agent`, preserving the current behavior where the agent selects `++` alternatives.
+- `control_choice_mode` is planned to default to `guarded`: the agent selects alternatives and the environment checks their leading tests. The current implementation still defaults to `agent`.
+- Masking is planned as a separate setting, enabled by default and independently disableable for unmasked evaluation. The agent proposes guard-dependent values and uses the resulting mask before selecting a branch; the environment still validates the final action.
+- For guarded choices, `invalid_action_mode` defaults to `penalize`; developers may select `repair` to replace a disabled selection with the first enabled alternative.
 - Variable metadata bounds are authoritative when constructing a continuous `Box`; KyX tests are still checked at runtime.
-- Invalid semantic actions terminate the episode. `invalid_action_penalty` defaults to `-100.0` and is configurable.
-- Invalid actions are not silently replaced or repaired.
+- Invalid semantic actions that are not repaired terminate the episode. `invalid_action_penalty` defaults to `-100.0` and is configurable.
+- Repairs occur only when configured and are reported in `info`.
 
 ## 5. Scope and Limitations
 
@@ -43,17 +46,20 @@ The detailed requirements are in:
 - Preserve nested control-function structure.
 - Generate Gymnasium action spaces for discrete and continuous choices.
 - Resolve eligible test-led choice chains according to `control_choice_mode`.
+- Provide guard-based branch masks for mask-aware agents, without mutating the live state.
 - Validate selected actions against applicable KyX tests.
 - Track symbol roles and classify initial-state predicates for sampling and diagnostics.
 
 ### Out of scope for the initial implementation
 
 - Converting arbitrary complex predicates into `Box` bounds. Complex guards remain available for runtime validation; broader constraint-to-bound conversion is future work.
-- Action masking for `Dict` and continuous actions. Until masking is supported, invalid actions use the termination and penalty behavior in [Invalid Action Handling](./invalid-action-handling.md).
+- Directly masking continuous action values. The planned mask identifies enabled discrete branches for proposed continuous values; it does not guarantee those values satisfy later safety tests.
+
+Branch masking is not implemented yet. Until it is supported and consumed by the agent, invalid actions use the termination, penalty, or configured repair behavior in [Invalid Action Handling](./invalid-action-handling.md).
 
 ## 6. Verification Summary
 
-Test discrete-only behavior for regressions, continuous bounds and metadata precedence, nested action construction, all `control_choice_mode` settings, valid and invalid guard paths, invalid-action configuration and diagnostics, and initial-state symbol and predicate handling. Exercise the implementation against six representative control functions from the main input set.
+Test discrete-only behavior for regressions, continuous bounds and metadata precedence, nested action construction, all `control_choice_mode` settings, default masking and explicitly unmasked evaluation, mask generation and mask-aware selection, valid and invalid guard paths, invalid-action configuration and diagnostics, and initial-state symbol and predicate handling. Exercise the implementation against six representative control functions from the main input set.
 
 ## 7. Implementation Diary
 

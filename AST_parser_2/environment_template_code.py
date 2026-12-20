@@ -380,6 +380,13 @@ class KeYmaeraGymEnv(gym.Env):
         if num_choices < 1:
             raise ValueError("controlFunc has no valid execution paths.")
 
+        choice_mode = self.config.get('control_choice_mode', 'agent')
+        if choice_mode == 'guarded':
+            self._setup_simple_guarded_action_space()
+            return
+        if choice_mode != 'agent':
+            raise ValueError(f"Unsupported control_choice_mode: {{choice_mode}}")
+
         action_space_type = self.config.get('action_space_type', 'discrete')
         action_bounds = self.config.get('action_space_bounds', {})
         if action_space_type == 'dict':
@@ -419,6 +426,77 @@ class KeYmaeraGymEnv(gym.Env):
         self._debug_print(
             f"DEBUG: Action space set to Discrete({{num_choices}}) based on complete control paths."
         )
+
+    def _simple_guarded_commands(self, node):
+        if isinstance(node, HPBlock):
+            return self._simple_guarded_commands(node.program)
+        if isinstance(node, Sequence):
+            commands = []
+            for child in node.programs:
+                commands.extend(self._simple_guarded_commands(child))
+            return commands
+        if isinstance(node, (Assignment, NondetAssignment, Test)):
+            return [node]
+        raise ValueError(
+            "The initial guarded-choice implementation supports only assignments and tests."
+        )
+
+    def _setup_simple_guarded_action_space(self):
+        self.guarded_prefix, self.guarded_alternatives = self._extract_simple_guarded_program()
+        value_spaces = self._build_simple_guarded_value_spaces()
+        self.action_space_type = 'guarded'
+        self.action_space = spaces.Dict({
+            'branch': spaces.Discrete(len(self.guarded_alternatives)),
+            'values': spaces.Dict(value_spaces),
+        })
+        self.action_variable_names = list(value_spaces)
+
+    def _extract_simple_guarded_program(self):
+        \"\"\"Return setup commands and two test-led alternatives from the controller.
+
+        The choice must be last, and agent-provided values must be assigned
+        before it. This prepares the commands without executing them.
+        \"\"\"
+        program = self.control_flow_program_ast
+        while isinstance(program, HPBlock):
+            program = program.program
+        programs = program.programs if isinstance(program, Sequence) else [program]
+        choice = programs[-1]
+        while isinstance(choice, HPBlock):
+            choice = choice.program
+        if not isinstance(choice, Choice):
+            raise ValueError("Guarded mode currently requires a final two-branch choice.")
+        prefix = []
+        for program in programs[:-1]:
+            prefix.extend(self._simple_guarded_commands(program))
+        alternatives = [
+            self._simple_guarded_commands(choice.left),
+            self._simple_guarded_commands(choice.right),
+        ]
+        if any(not commands or not isinstance(commands[0], Test) for commands in alternatives):
+            raise ValueError("Guarded mode currently requires both branches to begin with a test.")
+        if any(
+            isinstance(command, NondetAssignment)
+            for commands in alternatives for command in commands
+        ):
+            raise ValueError("Guarded mode currently requires agent values before the choice.")
+        return prefix, alternatives
+
+    def _build_simple_guarded_value_spaces(self):
+        action_bounds = self.config.get('action_space_bounds', {})
+        branch_bounds = action_bounds.get('branches', {})
+        bounds = branch_bounds.get('branch_0', {})
+        if branch_bounds and branch_bounds.get('branch_1') != bounds:
+            raise ValueError("Guarded choice branches have inconsistent value bounds.")
+        value_spaces = {}
+        for name, limits in bounds.items():
+            value_spaces[name] = spaces.Box(
+                low=float(self._evaluate_expression(limits['min'], {})),
+                high=float(self._evaluate_expression(limits['max'], {})),
+                shape=(),
+                dtype=np.float32,
+            )
+        return value_spaces
 
     def _setup_configured_action_space(self):
         self.action_space_type = self.config.get('action_space_type', 'continuous')
@@ -1277,6 +1355,34 @@ class KeYmaeraGymEnv(gym.Env):
         choice_cursor[0] += 1
         return self._execute_controller_node(branch, choice_path, choice_cursor)
 
+    def _execute_simple_guarded_control(self, branch, invalid_mode):
+        for command in self.guarded_prefix:
+            status = self._execute_controller_node(command)
+            if status["terminated"]:
+                return status
+
+        guard_status = self._execute_controller_test(self.guarded_alternatives[branch][0])
+        repaired = False
+        if guard_status["terminated"]:
+            if invalid_mode != 'repair':
+                return guard_status
+            for index, commands in enumerate(self.guarded_alternatives):
+                if index != branch and not self._execute_controller_test(commands[0])["terminated"]:
+                    branch = index
+                    repaired = True
+                    break
+            else:
+                return {"terminated": True, "reward_delta": 0.0, "info": "no_enabled_control_choice"}
+
+        status = {"terminated": False, "reward_delta": 0.0, "info": ""}
+        for command in self.guarded_alternatives[branch][1:]:
+            status = self._execute_controller_node(command)
+            if status["terminated"]:
+                break
+        status["control_action"] = branch
+        status["action_repaired"] = repaired
+        return status
+
     def _execute_controller_test(self, program):
         test_handler = getattr(self, '_controller_test_handler', None)
         if test_handler is None:
@@ -1453,7 +1559,7 @@ class KeYmaeraGymEnv(gym.Env):
         action_repaired = False
 
         if self.control_flow_program_ast:
-            if self.action_space_type == 'dict':
+            if self.action_space_type in ('dict', 'guarded'):
                 if not isinstance(action, dict) or set(action) != set(self.action_space.spaces):
                     raise ValueError(
                         "Dict controller action must contain exactly the generated action-space keys."
@@ -1490,10 +1596,18 @@ class KeYmaeraGymEnv(gym.Env):
                         False,
                     )
 
-            action, control_action, attempted_action, action_repaired, repair_penalty = (
-                self._prepare_controller_action(action)
-            )
-            reward += repair_penalty
+            if self.action_space_type == 'guarded':
+                invalid_mode = self.config.get('invalid_action_mode', 'penalize')
+                if invalid_mode not in ('penalize', 'repair'):
+                    raise ValueError(
+                        f"Unsupported invalid_action_mode for guarded actions: {{invalid_mode}}"
+                    )
+                control_action = int(branch)
+            else:
+                action, control_action, attempted_action, action_repaired, repair_penalty = (
+                    self._prepare_controller_action(action)
+                )
+                reward += repair_penalty
             # 'mask' relies on a mask-aware algorithm; an illegal action that still arrives is penalized.
             state_before_control = dict(self.current_state)
             had_nondeterministic_handler = hasattr(
@@ -1502,15 +1616,31 @@ class KeYmaeraGymEnv(gym.Env):
             previous_nondeterministic_handler = getattr(
                 self, '_nondeterministic_assignment_handler', None
             )
-            if self.action_space_type == 'dict':
-                continuous_values = action.get(f'branch_{{control_action}}', {})
+            if self.action_space_type in ('dict', 'guarded'):
+                continuous_values = (
+                    action['values'] if self.action_space_type == 'guarded'
+                    else action.get(f'branch_{{control_action}}', {})
+                )
                 self._nondeterministic_assignment_handler = (
                     lambda var_name: continuous_values[var_name]
                 )
+            control_completed = False
             try:
-                status = self._execute_control_flow(control_action)
+                if self.action_space_type == 'guarded':
+                    status = self._execute_simple_guarded_control(control_action, invalid_mode)
+                    control_action = status.get("control_action", control_action)
+                    action_repaired = status.get("action_repaired", False)
+                    if action_repaired:
+                        attempted_action = action
+                        reward += self.config.get('repair_penalty', 0.0)
+                else:
+                    status = self._execute_control_flow(control_action)
+                control_completed = True
             finally:
-                if self.action_space_type == 'dict':
+                if self.action_space_type == 'guarded' and not control_completed:
+                    self.current_state.clear()
+                    self.current_state.update(state_before_control)
+                if self.action_space_type in ('dict', 'guarded'):
                     if had_nondeterministic_handler:
                         self._nondeterministic_assignment_handler = previous_nondeterministic_handler
                     else:
@@ -1522,7 +1652,7 @@ class KeYmaeraGymEnv(gym.Env):
                 invalid_action_reward = float(
                     self.config.get('invalid_action_penalty', -100.0)
                 )
-                if self.action_space_type == 'dict':
+                if self.action_space_type in ('dict', 'guarded'):
                     attempted_action = action
                 return self._control_flow_failure_step(
                     status,
