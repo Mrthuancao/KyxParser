@@ -42,9 +42,11 @@ A choice that does not match this structure retains agent-mode behavior; the par
 
 Guarded choices retain a `Discrete` action field because the agent must select an alternative, including when exactly one is enabled.
 
-The mask covers leading guards only; it does not certify that later safety tests will pass or make arbitrary continuous values safe. The agent integration must consume the mask before selecting a branch: a Gymnasium `Dict` space alone does not enforce it. The system must not silently claim masking is protecting an agent that cannot consume it. The mask interface must account for the values and controller prefix needed to evaluate each guard, including nested choices, without changing live state. Its exact API and handling of choices whose required values are not yet available remain design work.
+The mask covers leading guards only; it does not certify that later safety tests will pass or make arbitrary continuous values safe. The agent integration must consume the mask before selecting a branch: a Gymnasium `Dict` space alone does not enforce it. The system must not silently claim masking is protecting an agent that cannot consume it. The mask interface must account for the values and controller prefix needed to evaluate each guard, including nested choices, without changing live state. Its general API and handling of choices whose required values are not yet available remain design work.
 
 For the current simple guarded controller, callers can use `env.action_masks(values)` before selecting a branch, where `values` has the same keys and scalar values as the action's `values` field. It returns a Boolean array in branch order, including all `False` when no guard passes; callers must not select from that mask. Invalid values or a failed prefix raise a `ValueError`, and evaluation errors are surfaced. This preview does not select an action, terminate an episode, or make an agent consume the mask. `step()` continues to validate the final action.
+
+`GuardedChoiceAgentAdapter` is a prototype integration for this two-branch action shape. It asks a value policy for continuous values, obtains and passes the mask to a branch policy, and rejects disabled selections before calling `step()`. Disabling the adapter's mask leaves final environment validation active. This adapter does not train a policy and is not the environment's default masking configuration.
 
 ## Example
 

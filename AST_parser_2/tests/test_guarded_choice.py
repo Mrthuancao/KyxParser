@@ -1,33 +1,17 @@
 import unittest
+from pathlib import Path
 
 import numpy as np
 
+from guarded_choice_agent import GuardedChoiceAgentAdapter
 from generator_core import GymnasiumEnvironmentGenerator
 from keymaera_parser import KeYmaeraParser
 
 
 class TestGuardedChoice(unittest.TestCase):
-    _GUARDED_CHOICE_MODEL = '''
-        Theorem "guarded choice"
-        Definitions
-            HP controlFunc ::= {
-                a := *;
-                {
-                    { ?a >= 0; ?a < 0.75; x := 1; }
-                    ++
-                    { ?a < 0; ?a > -0.75; x := 2; }
-                }
-            };
-        End.
-        ProgramVariables
-            // @var: bound=[-1:1]
-            Real a;
-            Real x;
-        End.
-        Problem
-            a = 0 & x = 0 -> [{x' = 0}] true
-        End.
-        '''
+    _GUARDED_CHOICE_MODEL = (
+        Path(__file__).resolve().parents[2] / 'test' / 'input' / 'guarded_choice.kyx'
+    ).read_text(encoding='utf-8')
 
     def _make_guarded_choice_env(self, model_text=None, **config):
         if model_text is None:
@@ -49,6 +33,41 @@ class TestGuardedChoice(unittest.TestCase):
     @staticmethod
     def _guarded_choice_action(branch, value):
         return {'branch': branch, 'values': {'a': np.asarray(value, dtype=np.float32)}}
+
+    def test_adapter_selects_an_enabled_branch_from_the_mask(self):
+        env = self._make_guarded_choice_env()
+        agent = GuardedChoiceAgentAdapter(
+            lambda _: {'a': -0.5},
+            lambda _, mask: int(np.flatnonzero(mask)[0]),
+        )
+        action = agent.act(None, env)
+        self.assertEqual(action['branch'], 1)
+        self.assertTrue(env.action_space.contains(action))
+        _, _, terminated, _, _ = env.step(action)
+        self.assertFalse(terminated)
+        self.assertEqual(env.current_state['x'], 2.0)
+
+    def test_adapter_without_mask_leaves_branch_validation_to_environment(self):
+        env = self._make_guarded_choice_env()
+        agent = GuardedChoiceAgentAdapter(
+            lambda _: {'a': -0.5},
+            lambda _, mask: 0 if mask is None else int(np.flatnonzero(mask)[0]),
+            use_action_mask=False,
+        )
+        action = agent.act(None, env)
+        self.assertEqual(action['branch'], 0)
+        _, _, terminated, _, info = env.step(action)
+        self.assertTrue(terminated)
+        self.assertEqual(info['invalid_action_reason'], 'test_condition_failed')
+
+    def test_adapter_refuses_empty_masks_and_disabled_policy_selections(self):
+        unmatched = self._GUARDED_CHOICE_MODEL.replace('?a < 0;', '?a < -0.25;')
+        env = self._make_guarded_choice_env(unmatched)
+        with self.assertRaisesRegex(ValueError, 'No guarded branch is enabled'):
+            GuardedChoiceAgentAdapter(lambda _: {'a': -0.125}, lambda _, mask: 0).act(None, env)
+        env = self._make_guarded_choice_env()
+        with self.assertRaisesRegex(ValueError, 'selected a disabled branch'):
+            GuardedChoiceAgentAdapter(lambda _: {'a': -0.5}, lambda _, mask: 0).act(None, env)
 
     def test_guarded_choice_mask_uses_proposed_values_and_only_leading_guards(self):
         env = self._make_guarded_choice_env()

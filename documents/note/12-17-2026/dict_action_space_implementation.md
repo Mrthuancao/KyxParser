@@ -128,3 +128,10 @@ The automatic branch selection described in this entry was superseded by the gua
 - Split the parser test module into parser, controller, guarded-choice, environment-runtime, and model-integration test modules under `AST_parser_2`.
 - Extracted model fixtures and named assertion helpers to keep functions within the repository's 40-line limit while preserving the original test assertions.
 - The suite contains the same 57 tests. Its two pre-existing failures are the bare-constant test, whose model lacks a theorem name, and the formula-expression test, whose expected top-level operator differs from the parser result.
+
+## 2026-12-20 — Guarded-choice agent adapter prototype
+
+- Added `GuardedChoiceAgentAdapter` for the supported two-branch action: a value policy proposes continuous values, the adapter requests the guard mask, and a branch policy selects from enabled alternatives.
+- With masking disabled, the same adapter sends no mask and leaves final action validation to the environment.
+- Added `scripts/evaluate_guarded_choice_mask.py` to compare a fixed branch preference against the same proposed values with masking on and off. On the fixture values `[0.5, -0.5]`, masking accepted both actions (total reward `3.0`); without masking one action was rejected (total reward `-99.0`).
+- This is a deterministic integration prototype, not PPO training or a general mask-aware Gymnasium policy. Masking defaults, general action shapes, and learned-agent comparison remain future work.
