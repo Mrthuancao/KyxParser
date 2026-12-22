@@ -132,6 +132,8 @@ The automatic branch selection described in this entry was superseded by the gua
 ## 2026-12-20 — Guarded-choice agent adapter prototype
 
 - Added `GuardedChoiceAgentAdapter` for the supported two-branch action: a value policy proposes continuous values, the adapter requests the guard mask, and a branch policy selects from enabled alternatives.
+- The branch policy receives the observation, proposed continuous values, and optional mask, so it can choose between multiple enabled branches using the complete proposal.
+- Added a small two-head PPO prototype for one bounded scalar and the branch selector. Its branch distribution is conditioned on the proposed value and uses the action mask when enabled; the paired comparison uses matched seeds and one-step episodes from the same fixed initial state, with environment-side action validation active in both modes.
 - With masking disabled, the same adapter sends no mask and leaves final action validation to the environment.
 - Added `scripts/evaluate_guarded_choice_mask.py` to compare a fixed branch preference against the same proposed values with masking on and off. On the fixture values `[0.5, -0.5]`, masking accepted both actions (total reward `3.0`); without masking one action was rejected (total reward `-99.0`).
-- This is a deterministic integration prototype, not PPO training or a general mask-aware Gymnasium policy. Masking defaults, general action shapes, and learned-agent comparison remain future work.
+- The fixed-policy comparison is a deterministic integration check, not a learned-agent result. The PPO prototype currently covers only this one-value, two-branch controller; general hybrid action shapes and nested choices remain future work.

@@ -46,7 +46,9 @@ The mask covers leading guards only; it does not certify that later safety tests
 
 For the current simple guarded controller, callers can use `env.action_masks(values)` before selecting a branch, where `values` has the same keys and scalar values as the action's `values` field. It returns a Boolean array in branch order, including all `False` when no guard passes; callers must not select from that mask. Invalid values or a failed prefix raise a `ValueError`, and evaluation errors are surfaced. This preview does not select an action, terminate an episode, or make an agent consume the mask. `step()` continues to validate the final action.
 
-`GuardedChoiceAgentAdapter` is a prototype integration for this two-branch action shape. It asks a value policy for continuous values, obtains and passes the mask to a branch policy, and rejects disabled selections before calling `step()`. Disabling the adapter's mask leaves final environment validation active. This adapter does not train a policy and is not the environment's default masking configuration.
+`GuardedChoiceAgentAdapter` is a prototype integration for this two-branch action shape. It asks a value policy for continuous values, passes the observation, proposed values, and mask to a branch policy, and rejects disabled selections before calling `step()`. Disabling the adapter's mask leaves final environment validation active. This adapter does not train a policy and is not the environment's default masking configuration.
+
+`GuardedChoicePPOAgent` is a training prototype for one scalar continuous value and a branch selector. Its PPO policy samples a bounded value, conditions the branch head on that proposal, and applies the guard mask before sampling the branch. `scripts/train_evaluate_guarded_choice_ppo.py` compares masked and unmasked agents over one-step episodes from the same fixed initial state, with matched seeds and training settings; final environment validation stays enabled in both modes. This isolates branch-resolution behavior, but is not a general hybrid-action PPO implementation or evidence about longer-horizon tasks.
 
 ## Example
 

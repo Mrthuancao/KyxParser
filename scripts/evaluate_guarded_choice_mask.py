@@ -32,7 +32,7 @@ def create_environment():
     return env
 
 
-def select_preferred_branch(_, mask):
+def select_preferred_branch(_, values, mask):
     if mask is None:
         return 0
     return int(np.flatnonzero(mask)[0])

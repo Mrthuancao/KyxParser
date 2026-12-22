@@ -1,0 +1,264 @@
+from dataclasses import dataclass
+import numpy as np
+import torch
+from torch import nn
+from torch.distributions import Beta, Categorical
+from torch.nn import functional as F
+from torch.nn.utils import clip_grad_norm_
+
+from guarded_choice_agent import GuardedChoiceAgentAdapter
+
+
+@dataclass
+class Transition:
+    observation: np.ndarray
+    unit_value: float
+    branch: int
+    mask: np.ndarray
+    log_probability: float
+    state_value: float
+    reward: float
+    next_value: float
+    done: bool
+
+
+class HybridActorCritic(nn.Module):
+    def __init__(self, observation_size: int, branch_count: int):
+        super().__init__()
+        self.encoder = nn.Sequential(
+            nn.Linear(observation_size, 64),
+            nn.Tanh(),
+            nn.Linear(64, 64),
+            nn.Tanh(),
+        )
+        self.alpha_head = nn.Linear(64, 1)
+        self.beta_head = nn.Linear(64, 1)
+        self.critic = nn.Linear(64, 1)
+        self.branch_head = nn.Sequential(
+            nn.Linear(65, 64),
+            nn.Tanh(),
+            nn.Linear(64, branch_count),
+        )
+
+    def forward(self, observations):
+        features = self.encoder(observations)
+        alpha = F.softplus(self.alpha_head(features)) + 1.0
+        beta = F.softplus(self.beta_head(features)) + 1.0
+        return features, alpha, beta, self.critic(features).squeeze(-1)
+
+    def branch_logits(self, features, unit_values):
+        return self.branch_head(torch.cat((features, unit_values), dim=-1))
+
+
+class GuardedChoicePPOAgent:
+    def __init__(self, env, use_action_mask: bool, deterministic: bool = False):
+        value_spaces = env.action_space['values'].spaces
+        if len(value_spaces) != 1:
+            raise ValueError("This PPO prototype requires exactly one continuous value.")
+        self.value_name, value_space = next(iter(value_spaces.items()))
+        if value_space.shape != ():
+            raise ValueError("The continuous action value must be a scalar.")
+        self.low = float(value_space.low)
+        self.scale = float(value_space.high) - self.low
+        if not np.isfinite(self.low) or not np.isfinite(self.scale) or self.scale <= 0:
+            raise ValueError("The continuous action value must have finite bounds.")
+        branch_count = env.action_space['branch'].n
+        self.policy = HybridActorCritic(env.observation_space.shape[0], branch_count)
+        self.deterministic = deterministic
+        self.pending = {}
+        self.adapter = GuardedChoiceAgentAdapter(
+            self.propose_values, self.select_branch, use_action_mask
+        )
+
+    def propose_values(self, observation):
+        observation_tensor = torch.as_tensor(observation, dtype=torch.float32).reshape(1, -1)
+        with torch.no_grad():
+            _, alpha, beta, state_value = self.policy(observation_tensor)
+            distribution = Beta(alpha, beta)
+            unit_value = distribution.mean if self.deterministic else distribution.sample()
+            action_value = np.float32(self.low + unit_value.item() * self.scale)
+            unit_value = torch.tensor(
+                [[(float(action_value) - self.low) / self.scale]], dtype=torch.float32
+            )
+            value_log_probability = (
+                Beta(alpha, beta).log_prob(unit_value).sum(-1) - np.log(self.scale)
+            )
+        self.pending = {
+            'observation': np.asarray(observation, dtype=np.float32).copy(),
+            'unit_value': float(unit_value.item()),
+            'value_log_probability': float(value_log_probability.item()),
+            'state_value': float(state_value.item()),
+        }
+        return {self.value_name: np.asarray(action_value, dtype=np.float32)}
+
+    def select_branch(self, observation, values, mask):
+        actual_value = float(values[self.value_name])
+        unit_value = torch.tensor(
+            [[(actual_value - self.low) / self.scale]], dtype=torch.float32
+        )
+        logits = self._branch_logits(observation, unit_value)
+        branch, mask_array, log_probability = self._sample_branch(logits, mask)
+        self.pending.update({
+            'unit_value': float(unit_value.item()),
+            'branch': int(branch.item()),
+            'mask': mask_array.copy(),
+            'log_probability': (
+                self.pending['value_log_probability'] + float(log_probability.item())
+            ),
+        })
+        return int(branch.item())
+
+    def _branch_logits(self, observation, unit_value):
+        observation_tensor = torch.as_tensor(observation, dtype=torch.float32).reshape(1, -1)
+        with torch.no_grad():
+            features = self.policy(observation_tensor)[0]
+            return self.policy.branch_logits(features, unit_value)
+
+    def _sample_branch(self, logits, mask):
+        mask_array = (
+            np.ones(logits.shape[-1], dtype=bool) if mask is None else np.asarray(mask)
+        )
+        mask_tensor = torch.as_tensor(mask_array, dtype=torch.bool).reshape(1, -1)
+        distribution = Categorical(logits=logits.masked_fill(~mask_tensor, -1e9))
+        branch = (
+            distribution.logits.argmax(-1)
+            if self.deterministic else distribution.sample()
+        )
+        return branch, mask_array, distribution.log_prob(branch)
+
+    def act(self, observation, env):
+        return self.adapter.act(observation, env)
+
+    def estimate_value(self, observation):
+        observation_tensor = torch.as_tensor(observation, dtype=torch.float32).reshape(1, -1)
+        with torch.no_grad():
+            return float(self.policy(observation_tensor)[-1].item())
+
+
+def collect_rollout(env, agent, episodes: int, horizon: int):
+    transitions = []
+    for _ in range(episodes):
+        transitions.extend(collect_episode(env, agent, horizon))
+    return transitions
+
+
+def collect_episode(env, agent, horizon: int):
+    transitions = []
+    observation = reset_guarded_episode(env)
+    for step in range(horizon):
+        transition, observation = collect_transition(env, agent, observation, step, horizon)
+        transitions.append(transition)
+        if transition.done:
+            break
+    return transitions
+
+
+def collect_transition(env, agent, observation, step, horizon):
+    action = agent.act(observation, env)
+    next_observation, reward, terminated, truncated, _ = env.step(action)
+    done = terminated or truncated or step == horizon - 1
+    next_value = 0.0 if done else agent.estimate_value(next_observation)
+    transition = Transition(
+        agent.pending['observation'], agent.pending['unit_value'],
+        agent.pending['branch'], agent.pending['mask'],
+        agent.pending['log_probability'], agent.pending['state_value'],
+        float(reward), next_value, done,
+    )
+    return transition, next_observation
+
+
+def reset_guarded_episode(env):
+    env.current_state.update({'a': 0.0, 'x': 0.0})
+    env.current_step_count = 0
+    env.simulation_elapsed_time = 0.0
+    return env._get_observation()
+
+
+def compute_advantages(transitions, gamma: float = 0.99, gae_lambda: float = 0.95):
+    advantages = [0.0] * len(transitions)
+    next_advantage = 0.0
+    for index in reversed(range(len(transitions))):
+        item = transitions[index]
+        continuation = 0.0 if item.done else 1.0
+        delta = item.reward + gamma * item.next_value * continuation - item.state_value
+        next_advantage = delta + gamma * gae_lambda * continuation * next_advantage
+        advantages[index] = next_advantage
+    returns = [advantage + item.state_value for advantage, item in zip(advantages, transitions)]
+    return torch.tensor(advantages, dtype=torch.float32), torch.tensor(returns, dtype=torch.float32)
+
+
+def evaluate_actions(policy, observations, unit_values, branches, masks, log_scale):
+    features, alpha, beta, state_values = policy(observations)
+    value_distribution = Beta(alpha, beta)
+    branch_logits = policy.branch_logits(features, unit_values)
+    branch_distribution = Categorical(logits=branch_logits.masked_fill(~masks, -1e9))
+    log_probabilities = (
+        value_distribution.log_prob(unit_values).sum(-1)
+        - log_scale
+        + branch_distribution.log_prob(branches)
+    )
+    entropy = (
+        value_distribution.entropy().sum(-1)
+        + log_scale
+        + branch_distribution.entropy()
+    )
+    return log_probabilities, entropy, state_values
+
+
+def ppo_update(policy, optimizer, transitions, epochs: int, batch_size: int, scale: float):
+    observations = torch.as_tensor(np.stack([item.observation for item in transitions]))
+    unit_values = torch.tensor([item.unit_value for item in transitions]).unsqueeze(-1)
+    branches = torch.tensor([item.branch for item in transitions], dtype=torch.long)
+    masks = torch.as_tensor(np.stack([item.mask for item in transitions]), dtype=torch.bool)
+    old_log_probabilities = torch.tensor(
+        [item.log_probability for item in transitions], dtype=torch.float32
+    )
+    advantages, returns = compute_advantages(transitions)
+    advantages = (advantages - advantages.mean()) / (advantages.std(unbiased=False) + 1e-8)
+    log_scale = float(np.log(scale))
+    for _ in range(epochs):
+        for indices in torch.randperm(len(transitions)).split(batch_size):
+            _update_minibatch(
+                policy, optimizer, observations, unit_values, branches, masks,
+                old_log_probabilities, advantages, returns, indices, log_scale,
+            )
+
+
+def _update_minibatch(
+    policy, optimizer, observations, unit_values, branches, masks,
+    old_log_probabilities, advantages, returns, indices, log_scale,
+):
+    log_probabilities, entropy, state_values = evaluate_actions(
+        policy, observations[indices], unit_values[indices], branches[indices],
+        masks[indices], log_scale,
+    )
+    ratio = (log_probabilities - old_log_probabilities[indices]).exp()
+    clipped_ratio = ratio.clamp(0.8, 1.2)
+    policy_loss = -torch.minimum(
+        ratio * advantages[indices], clipped_ratio * advantages[indices]
+    ).mean()
+    value_loss = F.mse_loss(state_values, returns[indices])
+    loss = policy_loss + 0.5 * value_loss - 0.01 * entropy.mean()
+    optimizer.zero_grad()
+    loss.backward()
+    clip_grad_norm_(policy.parameters(), 0.5)
+    optimizer.step()
+
+
+def train_guarded_choice_ppo(
+    env,
+    use_action_mask: bool,
+    seed: int,
+    updates: int,
+    episodes_per_update: int,
+    horizon: int,
+    epochs: int,
+    batch_size: int,
+):
+    torch.manual_seed(seed)
+    agent = GuardedChoicePPOAgent(env, use_action_mask)
+    optimizer = torch.optim.Adam(agent.policy.parameters(), lr=3e-4)
+    for _ in range(updates):
+        transitions = collect_rollout(env, agent, episodes_per_update, horizon)
+        ppo_update(agent.policy, optimizer, transitions, epochs, batch_size, agent.scale)
+    return agent

@@ -4,7 +4,7 @@ import numpy as np
 
 
 ValuePolicy = Callable[[Any], dict[str, Any]]
-BranchPolicy = Callable[[Any, Optional[np.ndarray]], int]
+BranchPolicy = Callable[[Any, dict[str, Any], Optional[np.ndarray]], int]
 
 
 class GuardedChoiceAgentAdapter:
@@ -22,7 +22,7 @@ class GuardedChoiceAgentAdapter:
         values = self._validated_values(self.value_policy(observation), env)
         mask = env.action_masks(values) if self.use_action_mask else None
         self._validate_mask(mask, env)
-        branch = self.branch_policy(observation, mask)
+        branch = self.branch_policy(observation, values, mask)
         self._validate_branch(branch, mask, env.action_space['branch'].n)
         return {'branch': int(branch), 'values': values}
 

@@ -2,8 +2,14 @@ import unittest
 from pathlib import Path
 
 import numpy as np
+import torch
 
 from guarded_choice_agent import GuardedChoiceAgentAdapter
+from guarded_choice_ppo import (
+    GuardedChoicePPOAgent,
+    collect_rollout,
+    ppo_update,
+)
 from generator_core import GymnasiumEnvironmentGenerator
 from keymaera_parser import KeYmaeraParser
 
@@ -38,7 +44,7 @@ class TestGuardedChoice(unittest.TestCase):
         env = self._make_guarded_choice_env()
         agent = GuardedChoiceAgentAdapter(
             lambda _: {'a': -0.5},
-            lambda _, mask: int(np.flatnonzero(mask)[0]),
+            lambda _, values, mask: int(np.flatnonzero(mask)[0]),
         )
         action = agent.act(None, env)
         self.assertEqual(action['branch'], 1)
@@ -51,7 +57,7 @@ class TestGuardedChoice(unittest.TestCase):
         env = self._make_guarded_choice_env()
         agent = GuardedChoiceAgentAdapter(
             lambda _: {'a': -0.5},
-            lambda _, mask: 0 if mask is None else int(np.flatnonzero(mask)[0]),
+            lambda _, values, mask: 0 if mask is None else int(np.flatnonzero(mask)[0]),
             use_action_mask=False,
         )
         action = agent.act(None, env)
@@ -64,10 +70,39 @@ class TestGuardedChoice(unittest.TestCase):
         unmatched = self._GUARDED_CHOICE_MODEL.replace('?a < 0;', '?a < -0.25;')
         env = self._make_guarded_choice_env(unmatched)
         with self.assertRaisesRegex(ValueError, 'No guarded branch is enabled'):
-            GuardedChoiceAgentAdapter(lambda _: {'a': -0.125}, lambda _, mask: 0).act(None, env)
+            GuardedChoiceAgentAdapter(
+                lambda _: {'a': -0.125}, lambda _, values, mask: 0
+            ).act(None, env)
         env = self._make_guarded_choice_env()
         with self.assertRaisesRegex(ValueError, 'selected a disabled branch'):
-            GuardedChoiceAgentAdapter(lambda _: {'a': -0.5}, lambda _, mask: 0).act(None, env)
+            GuardedChoiceAgentAdapter(
+                lambda _: {'a': -0.5}, lambda _, values, mask: 0
+            ).act(None, env)
+
+    def test_adapter_passes_proposed_values_to_branch_policy(self):
+        overlapping = self._GUARDED_CHOICE_MODEL.replace('?a < 0;', '?a <= 1;')
+        env = self._make_guarded_choice_env(overlapping)
+        agent = GuardedChoiceAgentAdapter(
+            lambda _: {'a': 0.5},
+            lambda _, values, mask: 1 if values['a'] > 0 and mask[1] else 0,
+        )
+        self.assertEqual(agent.act(None, env)['branch'], 1)
+
+    def test_hybrid_ppo_agent_selects_from_the_proposed_value_mask(self):
+        env = self._make_guarded_choice_env()
+        agent = GuardedChoicePPOAgent(env, use_action_mask=True)
+        action = agent.act(env._get_observation(), env)
+        mask = env.action_masks(action['values'])
+        self.assertTrue(mask[action['branch']])
+        self.assertTrue(env.action_space.contains(action))
+
+    def test_hybrid_ppo_update_runs_on_a_masked_rollout(self):
+        env = self._make_guarded_choice_env()
+        agent = GuardedChoicePPOAgent(env, use_action_mask=True)
+        transitions = collect_rollout(env, agent, episodes=2, horizon=2)
+        optimizer = torch.optim.Adam(agent.policy.parameters(), lr=3e-4)
+        ppo_update(agent.policy, optimizer, transitions, epochs=1, batch_size=2, scale=agent.scale)
+        self.assertGreaterEqual(len(transitions), 2)
 
     def test_guarded_choice_mask_uses_proposed_values_and_only_leading_guards(self):
         env = self._make_guarded_choice_env()
