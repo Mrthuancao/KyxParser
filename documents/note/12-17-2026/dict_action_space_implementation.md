@@ -156,3 +156,8 @@ The automatic branch selection described in this entry was superseded by the gua
 
 - Added an optional multi-step fixture in which successful actions change `x`, affecting subsequent guards. Agents share starting-state schedules by episode index and the same training action budget, though different episode lengths can produce different state trajectories and numbers of resets.
 - Reports now include average evaluation episode length. PPO bootstraps at a rollout-budget cutoff or environment truncation, but not on true termination or the configured episode horizon.
+
+## 2026-12-23 — Masked and unmasked cross-evaluation
+
+- Evaluate each trained agent with and without the mask, using the same evaluation starts. Report rejection causes and averages for all four combinations while retaining matched-mode metrics.
+- The policy is trained only once per training mode, evaluation is deterministic, and the environment continues validating every action.

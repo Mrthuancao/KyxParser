@@ -49,6 +49,19 @@ class TestGuardedChoice(unittest.TestCase):
     def _guarded_choice_action(branch, value):
         return {'branch': branch, 'values': {'a': np.asarray(value, dtype=np.float32)}}
 
+    @staticmethod
+    def _record_scheduled_reset(states, traces, original_reset):
+        reset = original_reset(states)
+        trace = []
+        traces.append(trace)
+
+        def record(env):
+            observation = reset(env)
+            trace.append(env.current_state['x'])
+            return observation
+
+        return record
+
     def test_adapter_selects_an_enabled_branch_from_the_mask(self):
         env = self._make_guarded_choice_env()
         agent = GuardedChoiceAgentAdapter(
@@ -160,7 +173,8 @@ class TestGuardedChoice(unittest.TestCase):
         self.assertEqual(transitions[0].rejection_stage, 'prefix')
         self.assertEqual(summarize_actions(transitions)['other_rejections'], 1)
 
-    def test_training_comparison_reports_matched_budgets_for_each_seed(self):
+    @staticmethod
+    def _run_training_comparison():
         script = Path(__file__).resolve().parents[2] / 'scripts' / 'train_evaluate_guarded_choice_ppo.py'
         result = subprocess.run(
             [sys.executable, str(script), '--seeds', '2', '--updates', '2',
@@ -168,7 +182,10 @@ class TestGuardedChoice(unittest.TestCase):
              '--batch-size', '3', '--eval-episodes', '2'],
             check=True, capture_output=True, text=True,
         )
-        comparison = json.loads(result.stdout)
+        return json.loads(result.stdout)
+
+    def test_training_comparison_reports_matched_budgets_for_each_seed(self):
+        comparison = self._run_training_comparison()
         self.assertEqual(len(comparison['evaluation']), 2)
         for seed in comparison['evaluation']:
             for mode in ('masked', 'unmasked'):
@@ -181,10 +198,24 @@ class TestGuardedChoice(unittest.TestCase):
                 self.assertEqual(sum(training[key] for key in categories), training['rejected_actions'])
                 for key in categories:
                     self.assertEqual(training[key], sum(update[key] for update in training['updates']))
+
+    def test_training_comparison_summarizes_training_rejections(self):
+        comparison = self._run_training_comparison()
         for mode in ('masked', 'unmasked'):
             for key in ('disabled_guard_rejections', 'later_test_rejections', 'other_rejections'):
                 average = sum(seed[mode]['training'][key] for seed in comparison['evaluation']) / 2
                 self.assertEqual(comparison['seed_summary'][mode][f'mean_training_{key}'], average)
+
+    def test_training_comparison_summarizes_evaluation_rejections(self):
+        comparison = self._run_training_comparison()
+        for mode in ('masked', 'unmasked'):
+            for evaluation_mode in ('masked', 'unmasked'):
+                average = sum(
+                    seed[mode]['evaluation_modes'][evaluation_mode]['disabled_guard_rejections']
+                    for seed in comparison['evaluation']
+                ) / 2
+                summary = comparison['seed_summary'][mode]['evaluation_modes'][evaluation_mode]
+                self.assertEqual(summary['mean_disabled_guard_rejections'], average)
 
     def test_state_dependent_guard_uses_observed_initial_state(self):
         model = Path(__file__).resolve().parents[2] / 'test' / 'input' / 'guarded_choice_stateful.kyx'
@@ -239,10 +270,10 @@ class TestGuardedChoice(unittest.TestCase):
             results = comparison_script.compare_seed(3, args)
         self.assertEqual(traces[0], traces[1])
         training, evaluation = traces[0][:24], traces[0][24:]
-        self.assertEqual((len(training), len(evaluation)), (24, 12))
+        self.assertEqual((len(training), len(evaluation)), (24, 24))
         expected_training, expected_evaluation = comparison_script.state_schedules(3, args)
         self.assertEqual(training, expected_training.tolist())
-        self.assertEqual(evaluation, expected_evaluation.tolist())
+        self.assertEqual(evaluation, expected_evaluation.tolist() * 2)
         self.assertGreater(len(set(training)), 1)
         self.assertGreater(len(set(evaluation)), 1)
         self.assertTrue(set(training).isdisjoint(evaluation))
@@ -328,30 +359,72 @@ class TestGuardedChoice(unittest.TestCase):
                          eval_episodes=5, epochs=1, batch_size=5)
         traces = []
         original_reset = comparison_script.scheduled_reset
+        original_evaluate = comparison_script.evaluate_agent
+        evaluations = []
 
         def trace_reset(states):
-            reset = original_reset(states)
-            trace = []
-            traces.append(trace)
+            return self._record_scheduled_reset(states, traces, original_reset)
 
-            def record(env):
-                observation = reset(env)
-                trace.append(env.current_state['x'])
-                return observation
-
-            return record
+        def record_evaluation(env, agent, *evaluate_args):
+            evaluations.append((id(agent), agent.adapter.use_action_mask))
+            return original_evaluate(env, agent, *evaluate_args)
 
         with patch.object(comparison_script, 'scheduled_reset', side_effect=trace_reset):
-            results = comparison_script.compare_seed(3, args)
+            with patch.object(comparison_script, 'evaluate_agent', side_effect=record_evaluation):
+                results = comparison_script.compare_seed(3, args)
         training_states, evaluation_states = comparison_script.state_schedules(3, args)
         self.assertEqual(traces[0], training_states[:len(traces[0])].tolist())
-        self.assertEqual(traces[2], training_states[:len(traces[2])].tolist())
-        self.assertEqual(traces[1], traces[3])
-        self.assertEqual(traces[1], evaluation_states.tolist())
+        self.assertEqual(traces[3], training_states[:len(traces[3])].tolist())
+        for trace in (traces[1], traces[2], traces[4], traces[5]):
+            self.assertEqual(trace, evaluation_states.tolist())
+        self.assertEqual([mask for _, mask in evaluations], [True, False, True, False])
+        self.assertEqual(evaluations[0][0], evaluations[1][0])
+        self.assertEqual(evaluations[2][0], evaluations[3][0])
         for mode in ('masked', 'unmasked'):
             self.assertEqual(results[mode]['training']['attempted_actions'], 10)
             self.assertGreaterEqual(results[mode]['average_episode_length'], 1)
             self.assertLessEqual(results[mode]['average_episode_length'], 3)
+            for evaluation_mode in ('masked', 'unmasked'):
+                outcome = results[mode]['evaluation_modes'][evaluation_mode]
+                self.assertEqual(outcome['disabled_guard_rejections'] + outcome['later_test_rejections']
+                                 + outcome['other_rejections'], outcome['rejected_actions'])
+
+    def test_cross_evaluation_uses_mask_only_when_enabled(self):
+        env = self._make_guarded_choice_env()
+        agent = GuardedChoicePPOAgent(env, use_action_mask=True)
+        agent.adapter.value_policy = lambda _: {'a': -0.5}
+        agent.adapter.branch_policy = (
+            lambda _, values, mask: 0 if mask is None else int(np.flatnonzero(mask)[0])
+        )
+        args = Namespace(eval_episodes=2, horizon=1)
+        with patch.object(env, 'action_masks', wraps=env.action_masks) as preview:
+            results = comparison_script.evaluate_both_modes(env, agent, args, [-0.25, 0.25])
+        self.assertEqual(preview.call_count, 2)
+        self.assertEqual(results['masked']['accepted_actions'], 2)
+        self.assertEqual(results['unmasked']['disabled_guard_rejections'], 2)
+        self.assertEqual(results['unmasked']['rejected_actions'], 2)
+        self.assertTrue(agent.adapter.use_action_mask)
+        self.assertFalse(agent.deterministic)
+
+    def test_cross_evaluation_restores_settings_on_error(self):
+        env = self._make_guarded_choice_env()
+        agent = GuardedChoicePPOAgent(env, use_action_mask=False)
+        args = Namespace(eval_episodes=1, horizon=1)
+        with patch.object(comparison_script, 'evaluate_agent', side_effect=RuntimeError('test error')):
+            with self.assertRaisesRegex(RuntimeError, 'test error'):
+                comparison_script.evaluate_both_modes(env, agent, args, None)
+        self.assertFalse(agent.adapter.use_action_mask)
+        self.assertFalse(agent.deterministic)
+
+    def test_evaluation_counts_later_safety_rejections(self):
+        env = self._make_guarded_choice_env()
+        agent = GuardedChoicePPOAgent(env, use_action_mask=True)
+        agent.adapter.value_policy = lambda _: {'a': 0.9}
+        agent.adapter.branch_policy = lambda _, values, mask: 0
+        outcome = comparison_script.evaluate_agent(env, agent, 1, 1)
+        self.assertEqual(outcome['later_test_rejections'], 1)
+        self.assertEqual(outcome['disabled_guard_rejections'], 0)
+        self.assertEqual(outcome['rejected_actions'], 1)
 
     def test_multistep_comparison_requires_multiple_steps(self):
         args = Namespace(model='multistep', horizon=1, updates=1, steps_per_update=2,

@@ -58,6 +58,8 @@ The optional `--model stateful` comparison uses a second example whose guards co
 
 The optional `--model multistep --horizon 5` comparison uses guards based on `a` and `x`, with each successful branch updating `x` for the next decision. Both agents use the same seeded sequence of starting states by episode index, the same action-attempt budget, and identical evaluation starting states. Training may end episodes at different times, so agents can consume different numbers of starts and visit different states. Evaluation reports episode returns, rejection counts, and average episode length across the same number of episodes. Training bootstraps the critic at rollout-budget or environment truncation boundaries, but not at true termination or the configured episode horizon.
 
+Each trained policy is evaluated twice, with the mask enabled and disabled, using the same evaluation starts. Per-seed `evaluation_modes` and seed summaries report all four training/evaluation combinations, including disabled-guard, later-test, and other rejection counts. The top-level evaluation metrics retain the matching training/evaluation mask mode. Evaluation uses deterministic actions; different choices may produce different later states. The mask is never passed to an unmasked evaluation policy, and environment-side validation remains active.
+
 ## Example
 
 The following is an eligible test-led chain:

@@ -33,21 +33,30 @@ def evaluate_agent(env, agent, episodes, horizon, reset_episode=reset_guarded_ep
         'accepted_actions': sum(result[1] for result in episode_results),
         'rejected_actions': sum(result[2] for result in episode_results),
         'average_episode_length': sum(result[1] + result[2] for result in episode_results) / episodes,
+        **{
+            key: sum(result[3][key] for result in episode_results)
+            for key in ('disabled_guard_rejections', 'later_test_rejections', 'other_rejections')
+        },
     }
 
 
 def evaluate_episode(env, agent, horizon, reset_episode=reset_guarded_episode):
     observation = reset_episode(env)
     episode_return, accepted, rejected = 0.0, 0, 0
+    counts = dict.fromkeys(('disabled_guard_rejections', 'later_test_rejections', 'other_rejections'), 0)
     for _ in range(horizon):
         action = agent.act(observation, env)
         observation, reward, terminated, truncated, info = env.step(action)
         episode_return += reward
         rejected += int(info.get('invalid_action_reason') is not None)
         accepted += int(info.get('invalid_action_reason') is None)
+        if info.get('invalid_action_reason') is not None:
+            stage = info.get('invalid_action_stage')
+            key = f'{stage}_rejections' if stage in ('disabled_guard', 'later_test') else 'other_rejections'
+            counts[key] += 1
         if terminated or truncated:
             break
-    return episode_return, accepted, rejected
+    return episode_return, accepted, rejected, counts
 
 
 def compare_seed(seed, args):
@@ -66,11 +75,11 @@ def compare_seed(seed, args):
     for mode, use_action_mask in (('masked', True), ('unmasked', False)):
         env = create_environment(model_path)
         try:
-            resets = (
-                tuple(scheduled_reset(states) for states in schedules)
-                if schedules is not None else (reset_guarded_episode, reset_guarded_episode)
+            training_reset = scheduled_reset(schedules[0]) if schedules is not None else reset_guarded_episode
+            evaluation_states = schedules[1] if schedules is not None else None
+            results[mode] = train_and_evaluate(
+                env, use_action_mask, seed, args, training_reset, evaluation_states
             )
-            results[mode] = train_and_evaluate(env, use_action_mask, seed, args, *resets)
         finally:
             env.close()
     return results
@@ -96,14 +105,32 @@ def scheduled_reset(states):
     return reset
 
 
-def train_and_evaluate(env, use_action_mask, seed, args, training_reset, evaluation_reset):
+def train_and_evaluate(env, use_action_mask, seed, args, training_reset, evaluation_states):
     agent, updates = train_guarded_choice_ppo(
         env, use_action_mask, seed, args.updates, args.steps_per_update,
         args.horizon, args.epochs, args.batch_size, reset_episode=training_reset,
     )
-    result = evaluate_agent(env, agent, args.eval_episodes, args.horizon, evaluation_reset)
+    evaluations = evaluate_both_modes(env, agent, args, evaluation_states)
+    training_mode = 'masked' if use_action_mask else 'unmasked'
+    result = dict(evaluations[training_mode])
+    result['evaluation_modes'] = evaluations
     result['training'] = summarize_training(updates)
     return result
+
+
+def evaluate_both_modes(env, agent, args, evaluation_states):
+    results = {}
+    original_mask = agent.adapter.use_action_mask
+    original_deterministic = agent.deterministic
+    try:
+        for mode, use_mask in (('masked', True), ('unmasked', False)):
+            agent.adapter.use_action_mask = use_mask
+            reset = scheduled_reset(evaluation_states) if evaluation_states is not None else reset_guarded_episode
+            results[mode] = evaluate_agent(env, agent, args.eval_episodes, args.horizon, reset)
+    finally:
+        agent.adapter.use_action_mask = original_mask
+        agent.deterministic = original_deterministic
+    return results
 
 
 def summarize_training(updates):
@@ -175,9 +202,25 @@ def summarize_results(paired_results):
             'mean_training_rejection_rate': sum(
                 result[mode]['training']['rejection_rate'] for result in paired_results
             ) / len(paired_results),
+            'evaluation_modes': summarize_evaluation_modes(paired_results, mode),
             **mean_training_rejections(paired_results, mode),
         }
         for mode in ('masked', 'unmasked')
+    }
+
+
+def summarize_evaluation_modes(paired_results, training_mode):
+    metrics = ('average_return', 'average_episode_length', 'rejected_actions',
+               'disabled_guard_rejections', 'later_test_rejections', 'other_rejections')
+    return {
+        evaluation_mode: {
+            f'mean_{metric}': sum(
+                result[training_mode]['evaluation_modes'][evaluation_mode][metric]
+                for result in paired_results
+            ) / len(paired_results)
+            for metric in metrics
+        }
+        for evaluation_mode in ('masked', 'unmasked')
     }
 
 
