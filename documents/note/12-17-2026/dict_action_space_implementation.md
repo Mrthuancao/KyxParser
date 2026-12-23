@@ -137,3 +137,8 @@ The automatic branch selection described in this entry was superseded by the gua
 - With masking disabled, the same adapter sends no mask and leaves final action validation to the environment.
 - Added `scripts/evaluate_guarded_choice_mask.py` to compare a fixed branch preference against the same proposed values with masking on and off. On the fixture values `[0.5, -0.5]`, masking accepted both actions (total reward `3.0`); without masking one action was rejected (total reward `-99.0`).
 - The fixed-policy comparison is a deterministic integration check, not a learned-agent result. The PPO prototype currently covers only this one-value, two-branch controller; general hybrid action shapes and nested choices remain future work.
+
+## 2026-12-22 — Training action comparison
+
+- The PPO comparison now reports accepted and rejected training actions for each update and across the full run. Rejections can include later safety tests, not just disabled guards.
+- Each update collects a fixed number of action attempts, including when episodes end early. Use `--steps-per-update` instead of `--episodes-per-update` to configure the shared budget.

@@ -1,5 +1,9 @@
+import json
+import subprocess
+import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import torch
@@ -9,6 +13,7 @@ from guarded_choice_ppo import (
     GuardedChoicePPOAgent,
     collect_rollout,
     ppo_update,
+    train_guarded_choice_ppo,
 )
 from generator_core import GymnasiumEnvironmentGenerator
 from keymaera_parser import KeYmaeraParser
@@ -99,10 +104,57 @@ class TestGuardedChoice(unittest.TestCase):
     def test_hybrid_ppo_update_runs_on_a_masked_rollout(self):
         env = self._make_guarded_choice_env()
         agent = GuardedChoicePPOAgent(env, use_action_mask=True)
-        transitions = collect_rollout(env, agent, episodes=2, horizon=2)
+        transitions = collect_rollout(env, agent, steps=4, horizon=2)
         optimizer = torch.optim.Adam(agent.policy.parameters(), lr=3e-4)
         ppo_update(agent.policy, optimizer, transitions, epochs=1, batch_size=2, scale=agent.scale)
-        self.assertGreaterEqual(len(transitions), 2)
+        self.assertEqual(len(transitions), 4)
+
+    def test_training_counts_rejections_and_uses_fixed_step_budget(self):
+        env = self._make_guarded_choice_env()
+        original_step = env.step
+        attempted = []
+
+        def step_with_alternating_rejections(action):
+            rejected = len(attempted) % 2 == 1
+            attempted.append(rejected)
+            return original_step(self._guarded_choice_action(0, -0.5 if rejected else 0.5))
+
+        with patch.object(env, 'step', side_effect=step_with_alternating_rejections):
+            _, stats = train_guarded_choice_ppo(
+                env, False, seed=0, updates=2, steps_per_update=5,
+                horizon=3, epochs=1, batch_size=5,
+            )
+        self.assertEqual(len(attempted), 10)
+        self.assertEqual([item['attempted_actions'] for item in stats], [5, 5])
+        self.assertEqual([item['accepted_actions'] for item in stats], [3, 2])
+        self.assertEqual([item['rejected_actions'] for item in stats], [2, 3])
+        self.assertEqual([item['rejection_rate'] for item in stats], [0.4, 0.6])
+
+    def test_masked_rollout_counts_later_safety_test_rejections(self):
+        env = self._make_guarded_choice_env()
+        agent = GuardedChoicePPOAgent(env, use_action_mask=True)
+        with patch('guarded_choice_ppo.Beta.sample', return_value=torch.tensor([[0.95]])):
+            transitions = collect_rollout(env, agent, steps=1, horizon=1)
+        self.assertEqual(transitions[0].mask.tolist(), [True, False])
+        self.assertTrue(transitions[0].rejected)
+
+    def test_training_comparison_reports_matched_budgets_for_each_seed(self):
+        script = Path(__file__).resolve().parents[2] / 'scripts' / 'train_evaluate_guarded_choice_ppo.py'
+        result = subprocess.run(
+            [sys.executable, str(script), '--seeds', '2', '--updates', '2',
+             '--steps-per-update', '3', '--horizon', '3', '--epochs', '1',
+             '--batch-size', '3', '--eval-episodes', '2'],
+            check=True, capture_output=True, text=True,
+        )
+        comparison = json.loads(result.stdout)
+        self.assertEqual(len(comparison['evaluation']), 2)
+        for seed in comparison['evaluation']:
+            for mode in ('masked', 'unmasked'):
+                training = seed[mode]['training']
+                self.assertEqual(training['attempted_actions'], 6)
+                self.assertEqual(training['accepted_actions'] + training['rejected_actions'], 6)
+                self.assertEqual(len(training['updates']), 2)
+                self.assertEqual(training['rejection_rate'], training['rejected_actions'] / 6)
 
     def test_guarded_choice_mask_uses_proposed_values_and_only_leading_guards(self):
         env = self._make_guarded_choice_env()

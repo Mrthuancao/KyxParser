@@ -50,6 +50,8 @@ For the current simple guarded controller, callers can use `env.action_masks(val
 
 `GuardedChoicePPOAgent` is a training prototype for one scalar continuous value and a branch selector. Its PPO policy samples a bounded value, conditions the branch head on that proposal, and applies the guard mask before sampling the branch. `scripts/train_evaluate_guarded_choice_ppo.py` compares masked and unmasked agents over one-step episodes from the same fixed initial state, with matched seeds and training settings; final environment validation stays enabled in both modes. This isolates branch-resolution behavior, but is not a general hybrid-action PPO implementation or evidence about longer-horizon tasks.
 
+The comparison reports accepted and rejected actions during training, both per update and in total, alongside evaluation results and averages across seeds. Each training update collects exactly `--steps-per-update` action attempts, even if an episode ends early. Rejections include later failed tests as well as disabled guards, so they are not a guard-specific measure; the mask covers only leading guards.
+
 ## Example
 
 The following is an eligible test-led chain:

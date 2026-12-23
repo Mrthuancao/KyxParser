@@ -57,18 +57,32 @@ def compare_seed(seed, args):
 
 
 def train_and_evaluate(env, use_action_mask, seed, args):
-    agent = train_guarded_choice_ppo(
-        env, use_action_mask, seed, args.updates, args.episodes_per_update,
+    agent, updates = train_guarded_choice_ppo(
+        env, use_action_mask, seed, args.updates, args.steps_per_update,
         args.horizon, args.epochs, args.batch_size,
     )
-    return evaluate_agent(env, agent, args.eval_episodes, args.horizon)
+    result = evaluate_agent(env, agent, args.eval_episodes, args.horizon)
+    result['training'] = summarize_training(updates)
+    return result
+
+
+def summarize_training(updates):
+    attempts = sum(update['attempted_actions'] for update in updates)
+    rejected = sum(update['rejected_actions'] for update in updates)
+    return {
+        'attempted_actions': attempts,
+        'accepted_actions': attempts - rejected,
+        'rejected_actions': rejected,
+        'rejection_rate': rejected / attempts,
+        'updates': updates,
+    }
 
 
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--seeds', type=int, default=3)
     parser.add_argument('--updates', type=int, default=40)
-    parser.add_argument('--episodes-per-update', type=int, default=16)
+    parser.add_argument('--steps-per-update', type=int, default=16)
     parser.add_argument('--horizon', type=int, default=1)
     parser.add_argument('--epochs', type=int, default=4)
     parser.add_argument('--batch-size', type=int, default=64)
@@ -100,6 +114,9 @@ def summarize_results(paired_results):
             ) / len(paired_results),
             'mean_rejected_actions': sum(
                 result[mode]['rejected_actions'] for result in paired_results
+            ) / len(paired_results),
+            'mean_training_rejection_rate': sum(
+                result[mode]['training']['rejection_rate'] for result in paired_results
             ) / len(paired_results),
         }
         for mode in ('masked', 'unmasked')
