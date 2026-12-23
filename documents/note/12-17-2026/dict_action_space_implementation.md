@@ -161,3 +161,8 @@ The automatic branch selection described in this entry was superseded by the gua
 
 - Evaluate each trained agent with and without the mask, using the same evaluation starts. Report rejection causes and averages for all four combinations while retaining matched-mode metrics.
 - The policy is trained only once per training mode, evaluation is deterministic, and the environment continues validating every action.
+
+## 2026-12-23 — Three-branch guarded choice
+
+- Extended the simple final test-led choice to support three branches in source order. The preview, agent adapter, final validation, and repair behavior continue to use the same action shape.
+- Added a three-branch fixture and tests, including a PPO rollout and update. Nested choices, chains longer than three branches, and a final untested `else` remain unsupported in this slice.

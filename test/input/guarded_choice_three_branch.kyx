@@ -1,0 +1,21 @@
+Theorem "three branch guarded choice"
+Definitions
+    HP controlFunc ::= {
+        a := *;
+        {
+            { ?a <= 0; x := 1; }
+            ++
+            { ?a >= 0; x := 2; }
+            ++
+            { ?a >= 0.5; ?a < 0.9; x := 3; }
+        }
+    };
+End.
+ProgramVariables
+    // @var: bound=[-1:1]
+    Real a;
+    Real x;
+End.
+Problem
+    a = 0 & x = 0 -> [{x' = 0}] true
+End.

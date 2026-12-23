@@ -27,6 +27,9 @@ class TestGuardedChoice(unittest.TestCase):
     _GUARDED_CHOICE_MODEL = (
         Path(__file__).resolve().parents[2] / 'test' / 'input' / 'guarded_choice.kyx'
     ).read_text(encoding='utf-8')
+    _THREE_BRANCH_MODEL = (
+        Path(__file__).resolve().parents[2] / 'test' / 'input' / 'guarded_choice_three_branch.kyx'
+    ).read_text(encoding='utf-8')
 
     def _make_guarded_choice_env(self, model_text=None, **config):
         if model_text is None:
@@ -452,6 +455,95 @@ class TestGuardedChoice(unittest.TestCase):
         self.assertEqual(env.action_masks(self._guarded_choice_action(0, -0.125)['values']).tolist(),
                          [False, False])
 
+    def test_three_branch_mask_and_agent_selection(self):
+        env = self._make_guarded_choice_env(self._THREE_BRANCH_MODEL)
+        self.assertEqual(env.action_space['branch'].n, 3)
+        original_state = dict(env.current_state)
+        for value, expected in ((-0.5, [True, False, False]), (0.0, [True, True, False]),
+                                (0.75, [False, True, True]), (1.0, [False, True, True])):
+            with self.subTest(value=value):
+                values = self._guarded_choice_action(0, value)['values']
+                self.assertEqual(env.action_masks(values).tolist(), expected)
+                self.assertEqual(env.current_state, original_state)
+        for branch, value in ((0, -0.5), (1, 0.75)):
+            with self.subTest(branch=branch):
+                _, _, terminated, _, _ = env.step(self._guarded_choice_action(branch, value))
+                self.assertFalse(terminated)
+                self.assertEqual(env.current_state['x'], branch + 1)
+                env.current_state.update(original_state)
+        agent = GuardedChoiceAgentAdapter(lambda _: {'a': 0.75}, lambda _, values, mask: 2)
+        action = agent.act(None, env)
+        self.assertEqual(action['branch'], 2)
+        _, _, terminated, _, _ = env.step(action)
+        self.assertFalse(terminated)
+        self.assertEqual(env.current_state['x'], 3.0)
+        agent = GuardedChoiceAgentAdapter(lambda _: {'a': -0.5}, lambda _, values, mask: 2)
+        with self.assertRaisesRegex(ValueError, 'selected a disabled branch'):
+            agent.act(None, env)
+
+    def test_three_branch_guard_validation_and_repair(self):
+        env = self._make_guarded_choice_env(self._THREE_BRANCH_MODEL)
+        _, _, terminated, _, info = env.step(self._guarded_choice_action(2, -0.5))
+        self.assertTrue(terminated)
+        self.assertEqual(info['invalid_action_stage'], 'disabled_guard')
+        self.assertEqual(env.current_state['x'], 0.0)
+        _, _, terminated, _, info = env.step(self._guarded_choice_action(2, 1.0))
+        self.assertTrue(terminated)
+        self.assertEqual(info['invalid_action_stage'], 'later_test')
+        env = self._make_guarded_choice_env(self._THREE_BRANCH_MODEL, invalid_action_mode='repair')
+        _, _, terminated, _, info = env.step(self._guarded_choice_action(0, 0.75))
+        self.assertFalse(terminated)
+        self.assertTrue(info['action_repaired'])
+        self.assertEqual(info['control_action'], 1)
+        self.assertEqual(env.current_state['x'], 2.0)
+
+    def test_three_branch_rejects_empty_mask_and_repair(self):
+        model = self._THREE_BRANCH_MODEL.replace('?a <= 0;', '?a < -0.75;')
+        model = model.replace('?a >= 0;', '?a > 0.75;')
+        env = self._make_guarded_choice_env(model, invalid_action_mode='repair')
+        values = self._guarded_choice_action(0, 0.25)['values']
+        self.assertEqual(env.action_masks(values).tolist(), [False, False, False])
+        agent = GuardedChoiceAgentAdapter(lambda _: {'a': 0.25}, lambda _, values, mask: 0)
+        with self.assertRaisesRegex(ValueError, 'No guarded branch is enabled'):
+            agent.act(None, env)
+        _, _, terminated, _, info = env.step(self._guarded_choice_action(0, 0.25))
+        self.assertTrue(terminated)
+        self.assertEqual(info['invalid_action_reason'], 'no_enabled_control_choice')
+        self.assertEqual(info['invalid_action_stage'], 'disabled_guard')
+
+    def test_three_branch_rejects_inconsistent_value_bounds(self):
+        bounds = {'a': {'min': '-1.0', 'max': '1.0'}}
+        different = {'a': {'min': '-1.0', 'max': '0.5'}}
+        config = {'branches': {'branch_0': bounds, 'branch_1': bounds, 'branch_2': different}}
+        with self.assertRaisesRegex(ValueError, 'inconsistent value bounds'):
+            self._make_guarded_choice_env(self._THREE_BRANCH_MODEL, action_space_bounds=config)
+
+    def test_three_branch_rejects_unsupported_choice_shapes(self):
+        third = '{ ?a >= 0.5; ?a < 0.9; x := 3; }'
+        cases = (
+            ('{ x := 3; }', 'all branches to begin with a test'),
+            (third + ' ++ { ?a > 0; x := 4; }', 'at most three branches'),
+            ('{ ?a >= 0.5; a := *; x := 3; }', 'agent values before the choice'),
+            ('{ ?a >= 0.5; { { ?a > 0; x := 3; } ++ { ?a <= 0; x := 4; } } }',
+             'only assignments and tests'),
+        )
+        for replacement, message in cases:
+            with self.subTest(replacement=replacement):
+                with self.assertRaisesRegex(ValueError, message):
+                    self._make_guarded_choice_env(self._THREE_BRANCH_MODEL.replace(third, replacement))
+
+    def test_three_branch_ppo_collects_and_updates(self):
+        env = self._make_guarded_choice_env(self._THREE_BRANCH_MODEL)
+        agent = GuardedChoicePPOAgent(env, use_action_mask=True)
+        with patch('guarded_choice_ppo.Beta.sample', return_value=torch.tensor([[0.875]])):
+            transitions = collect_rollout(env, agent, steps=2, horizon=2)
+        for transition in transitions:
+            self.assertEqual(transition.mask.tolist(), [False, True, True])
+            self.assertIn(transition.branch, (1, 2))
+            self.assertFalse(transition.rejected)
+        optimizer = torch.optim.Adam(agent.policy.parameters(), lr=3e-4)
+        ppo_update(agent.policy, optimizer, transitions, epochs=1, batch_size=2, scale=agent.scale)
+
     def test_guarded_choice_mask_runs_prefix_without_changing_state(self):
         model_text = self._GUARDED_CHOICE_MODEL.replace(
             'a := *;', 'x := 0.25; a := *; ?x > 0;'
@@ -602,7 +694,7 @@ class TestGuardedChoice(unittest.TestCase):
 
     def test_guarded_choice_rejects_unsupported_controller_and_mode(self):
         model_text = self._GUARDED_CHOICE_MODEL.replace('?a < 0;', 'x := 2; ?a < 0;')
-        with self.assertRaisesRegex(ValueError, 'both branches to begin with a test'):
+        with self.assertRaisesRegex(ValueError, 'all branches to begin with a test'):
             self._make_guarded_choice_env(model_text)
         with self.assertRaisesRegex(ValueError, 'Unsupported control_choice_mode'):
             self._make_guarded_choice_env(control_choice_mode='hybrid')

@@ -452,7 +452,7 @@ class KeYmaeraGymEnv(gym.Env):
         self.action_variable_names = list(value_spaces)
 
     def _extract_simple_guarded_program(self):
-        \"\"\"Return setup commands and two test-led alternatives from the controller.
+        \"\"\"Return setup commands and two or three test-led alternatives.
 
         The choice must be last, and agent-provided values must be assigned
         before it. This prepares the commands without executing them.
@@ -465,16 +465,20 @@ class KeYmaeraGymEnv(gym.Env):
         while isinstance(choice, HPBlock):
             choice = choice.program
         if not isinstance(choice, Choice):
-            raise ValueError("Guarded mode currently requires a final two-branch choice.")
+            raise ValueError("Guarded mode currently requires a final two- or three-branch choice.")
         prefix = []
         for program in programs[:-1]:
             prefix.extend(self._simple_guarded_commands(program))
-        alternatives = [
-            self._simple_guarded_commands(choice.left),
-            self._simple_guarded_commands(choice.right),
-        ]
+        branches = [choice.left]
+        if isinstance(choice.right, Choice):
+            if isinstance(choice.right.right, Choice):
+                raise ValueError("Guarded mode currently supports at most three branches.")
+            branches.extend((choice.right.left, choice.right.right))
+        else:
+            branches.append(choice.right)
+        alternatives = [self._simple_guarded_commands(branch) for branch in branches]
         if any(not commands or not isinstance(commands[0], Test) for commands in alternatives):
-            raise ValueError("Guarded mode currently requires both branches to begin with a test.")
+            raise ValueError("Guarded mode currently requires all branches to begin with a test.")
         if any(
             isinstance(command, NondetAssignment)
             for commands in alternatives for command in commands
@@ -486,7 +490,10 @@ class KeYmaeraGymEnv(gym.Env):
         action_bounds = self.config.get('action_space_bounds', {})
         branch_bounds = action_bounds.get('branches', {})
         bounds = branch_bounds.get('branch_0', {})
-        if branch_bounds and branch_bounds.get('branch_1') != bounds:
+        if branch_bounds and any(
+            branch_bounds.get(f'branch_{{index}}') != bounds
+            for index in range(len(self.guarded_alternatives))
+        ):
             raise ValueError("Guarded choice branches have inconsistent value bounds.")
         value_spaces = {}
         for name, limits in bounds.items():
