@@ -1399,12 +1399,14 @@ class KeYmaeraGymEnv(gym.Env):
         for command in self.guarded_prefix:
             status = self._execute_controller_node(command)
             if status["terminated"]:
+                status["failure_stage"] = "prefix"
                 return status
 
         guard_status = self._execute_controller_test(self.guarded_alternatives[branch][0])
         repaired = False
         if guard_status["terminated"]:
             if invalid_mode != 'repair':
+                guard_status["failure_stage"] = "disabled_guard"
                 return guard_status
             for index, commands in enumerate(self.guarded_alternatives):
                 if index != branch and not self._execute_controller_test(commands[0])["terminated"]:
@@ -1412,12 +1414,19 @@ class KeYmaeraGymEnv(gym.Env):
                     repaired = True
                     break
             else:
-                return {"terminated": True, "reward_delta": 0.0, "info": "no_enabled_control_choice"}
+                return {
+                    "terminated": True, "reward_delta": 0.0,
+                    "info": "no_enabled_control_choice", "failure_stage": "disabled_guard",
+                }
 
         status = {"terminated": False, "reward_delta": 0.0, "info": ""}
         for command in self.guarded_alternatives[branch][1:]:
             status = self._execute_controller_node(command)
             if status["terminated"]:
+                status["failure_stage"] = (
+                    "later_test" if status["info"] == "test_condition_failed"
+                    else "later_control"
+                )
                 break
         status["control_action"] = branch
         status["action_repaired"] = repaired
@@ -1548,6 +1557,8 @@ class KeYmaeraGymEnv(gym.Env):
         info["action_repaired"] = action_repaired
         info["termination_reason"] = f"control_flow:{status['info']}"
         info["invalid_action_reason"] = status["info"]
+        if "failure_stage" in status:
+            info["invalid_action_stage"] = status["failure_stage"]
         info["selected_branch"] = control_action
         if self.render_mode == "human":
             self._render_frame()

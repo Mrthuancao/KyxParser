@@ -69,11 +69,13 @@ def train_and_evaluate(env, use_action_mask, seed, args):
 def summarize_training(updates):
     attempts = sum(update['attempted_actions'] for update in updates)
     rejected = sum(update['rejected_actions'] for update in updates)
+    categories = ('disabled_guard_rejections', 'later_test_rejections', 'other_rejections')
     return {
         'attempted_actions': attempts,
         'accepted_actions': attempts - rejected,
         'rejected_actions': rejected,
         'rejection_rate': rejected / attempts,
+        **{category: sum(update[category] for update in updates) for category in categories},
         'updates': updates,
     }
 
@@ -118,8 +120,19 @@ def summarize_results(paired_results):
             'mean_training_rejection_rate': sum(
                 result[mode]['training']['rejection_rate'] for result in paired_results
             ) / len(paired_results),
+            **mean_training_rejections(paired_results, mode),
         }
         for mode in ('masked', 'unmasked')
+    }
+
+
+def mean_training_rejections(paired_results, mode):
+    categories = ('disabled_guard_rejections', 'later_test_rejections', 'other_rejections')
+    return {
+        f'mean_training_{category}': sum(
+            result[mode]['training'][category] for result in paired_results
+        ) / len(paired_results)
+        for category in categories
     }
 
 

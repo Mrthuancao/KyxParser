@@ -1,4 +1,6 @@
 from dataclasses import dataclass
+from typing import Optional
+
 import numpy as np
 import torch
 from torch import nn
@@ -21,6 +23,7 @@ class Transition:
     next_value: float
     done: bool
     rejected: bool
+    rejection_stage: Optional[str]
 
 
 class HybridActorCritic(nn.Module):
@@ -167,6 +170,7 @@ def collect_transition(env, agent, observation, step, horizon):
         agent.pending['branch'], agent.pending['mask'],
         agent.pending['log_probability'], agent.pending['state_value'],
         float(reward), next_value, done, info.get('invalid_action_reason') is not None,
+        info.get('invalid_action_stage'),
     )
     return transition, next_observation
 
@@ -273,9 +277,16 @@ def train_guarded_choice_ppo(
 def summarize_actions(transitions):
     attempts = len(transitions)
     rejected = sum(item.rejected for item in transitions)
+    disabled = sum(item.rejected and item.rejection_stage == 'disabled_guard'
+                   for item in transitions)
+    later = sum(item.rejected and item.rejection_stage == 'later_test'
+                for item in transitions)
     return {
         'attempted_actions': attempts,
         'accepted_actions': attempts - rejected,
         'rejected_actions': rejected,
         'rejection_rate': rejected / attempts,
+        'disabled_guard_rejections': disabled,
+        'later_test_rejections': later,
+        'other_rejections': rejected - disabled - later,
     }

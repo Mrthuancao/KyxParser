@@ -13,6 +13,7 @@ from guarded_choice_ppo import (
     GuardedChoicePPOAgent,
     collect_rollout,
     ppo_update,
+    summarize_actions,
     train_guarded_choice_ppo,
 )
 from generator_core import GymnasiumEnvironmentGenerator
@@ -129,6 +130,9 @@ class TestGuardedChoice(unittest.TestCase):
         self.assertEqual([item['accepted_actions'] for item in stats], [3, 2])
         self.assertEqual([item['rejected_actions'] for item in stats], [2, 3])
         self.assertEqual([item['rejection_rate'] for item in stats], [0.4, 0.6])
+        self.assertEqual([item['disabled_guard_rejections'] for item in stats], [2, 3])
+        self.assertEqual([item['later_test_rejections'] for item in stats], [0, 0])
+        self.assertEqual([item['other_rejections'] for item in stats], [0, 0])
 
     def test_masked_rollout_counts_later_safety_test_rejections(self):
         env = self._make_guarded_choice_env()
@@ -137,6 +141,21 @@ class TestGuardedChoice(unittest.TestCase):
             transitions = collect_rollout(env, agent, steps=1, horizon=1)
         self.assertEqual(transitions[0].mask.tolist(), [True, False])
         self.assertTrue(transitions[0].rejected)
+        self.assertEqual(transitions[0].rejection_stage, 'later_test')
+        counts = summarize_actions(transitions)
+        self.assertEqual(counts['later_test_rejections'], 1)
+        self.assertEqual(counts['disabled_guard_rejections'], 0)
+
+    def test_unmasked_rollout_counts_prefix_failure_without_requesting_mask(self):
+        model = self._GUARDED_CHOICE_MODEL.replace('a := *;', 'a := *; ?a < 0;')
+        env = self._make_guarded_choice_env(model)
+        agent = GuardedChoicePPOAgent(env, use_action_mask=False)
+        with patch.object(env, 'action_masks', side_effect=AssertionError('unexpected mask')):
+            with patch('guarded_choice_ppo.Beta.sample', return_value=torch.tensor([[0.75]])):
+                transitions = collect_rollout(env, agent, steps=1, horizon=1)
+        self.assertTrue(transitions[0].rejected)
+        self.assertEqual(transitions[0].rejection_stage, 'prefix')
+        self.assertEqual(summarize_actions(transitions)['other_rejections'], 1)
 
     def test_training_comparison_reports_matched_budgets_for_each_seed(self):
         script = Path(__file__).resolve().parents[2] / 'scripts' / 'train_evaluate_guarded_choice_ppo.py'
@@ -155,6 +174,14 @@ class TestGuardedChoice(unittest.TestCase):
                 self.assertEqual(training['accepted_actions'] + training['rejected_actions'], 6)
                 self.assertEqual(len(training['updates']), 2)
                 self.assertEqual(training['rejection_rate'], training['rejected_actions'] / 6)
+                categories = ('disabled_guard_rejections', 'later_test_rejections', 'other_rejections')
+                self.assertEqual(sum(training[key] for key in categories), training['rejected_actions'])
+                for key in categories:
+                    self.assertEqual(training[key], sum(update[key] for update in training['updates']))
+        for mode in ('masked', 'unmasked'):
+            for key in ('disabled_guard_rejections', 'later_test_rejections', 'other_rejections'):
+                average = sum(seed[mode]['training'][key] for seed in comparison['evaluation']) / 2
+                self.assertEqual(comparison['seed_summary'][mode][f'mean_training_{key}'], average)
 
     def test_guarded_choice_mask_uses_proposed_values_and_only_leading_guards(self):
         env = self._make_guarded_choice_env()
@@ -227,9 +254,10 @@ class TestGuardedChoice(unittest.TestCase):
                 env.current_state.update({'a': 0.0, 'x': 0.0})
                 action = self._guarded_choice_action(branch, value)
                 self.assertTrue(env.action_space.contains(action))
-                _, _, terminated, truncated, _ = env.step(action)
+                _, _, terminated, truncated, info = env.step(action)
                 self.assertFalse(terminated)
                 self.assertFalse(truncated)
+                self.assertNotIn('invalid_action_stage', info)
                 self.assertEqual(env.current_state['a'], value)
                 self.assertEqual(env.current_state['x'], expected)
 
@@ -238,6 +266,7 @@ class TestGuardedChoice(unittest.TestCase):
         _, reward, terminated, truncated, info = env.step(self._guarded_choice_action(0, 0.9))
         self.assertEqual((reward, terminated, truncated), (-100.0, True, False))
         self.assertEqual(info['invalid_action_reason'], 'test_condition_failed')
+        self.assertEqual(info['invalid_action_stage'], 'later_test')
         self.assertEqual((env.current_state['a'], env.current_state['x']), (0.0, 0.0))
 
     def test_guarded_choice_agent_mode_retains_branch_selector(self):
@@ -251,6 +280,7 @@ class TestGuardedChoice(unittest.TestCase):
         _, _, terminated, _, info = env.step(self._guarded_choice_action(0, 2.0))
         self.assertTrue(terminated)
         self.assertEqual(info['invalid_action_reason'], 'action_value_outside_space')
+        self.assertNotIn('invalid_action_stage', info)
 
     def test_guarded_choice_allows_agent_to_choose_between_matching_guards(self):
         model_text = self._GUARDED_CHOICE_MODEL.replace('?a < 0;', '?a <= 1;')
@@ -276,6 +306,7 @@ class TestGuardedChoice(unittest.TestCase):
         _, _, terminated, _, info = env.step(self._guarded_choice_action(0, -0.125))
         self.assertTrue(terminated)
         self.assertEqual(info['invalid_action_reason'], 'no_enabled_control_choice')
+        self.assertEqual(info['invalid_action_stage'], 'disabled_guard')
         self.assertEqual((env.current_state['a'], env.current_state['x']), (0.0, 0.0))
 
     def test_guarded_choice_penalizes_disabled_selection(self):
@@ -283,8 +314,16 @@ class TestGuardedChoice(unittest.TestCase):
         _, reward, terminated, truncated, info = env.step(self._guarded_choice_action(0, -0.5))
         self.assertEqual((reward, terminated, truncated), (-7.0, True, False))
         self.assertEqual(info['invalid_action_reason'], 'test_condition_failed')
+        self.assertEqual(info['invalid_action_stage'], 'disabled_guard')
         self.assertFalse(info['action_repaired'])
         self.assertEqual((env.current_state['a'], env.current_state['x']), (0.0, 0.0))
+
+    def test_repaired_guarded_choice_reports_later_test_failure(self):
+        env = self._make_guarded_choice_env(invalid_action_mode='repair')
+        _, _, terminated, _, info = env.step(self._guarded_choice_action(0, -0.9))
+        self.assertTrue(terminated)
+        self.assertTrue(info['action_repaired'])
+        self.assertEqual(info['invalid_action_stage'], 'later_test')
 
     def test_guarded_choice_repairs_disabled_selection(self):
         env = self._make_guarded_choice_env(

@@ -142,3 +142,7 @@ The automatic branch selection described in this entry was superseded by the gua
 
 - The PPO comparison now reports accepted and rejected training actions for each update and across the full run. Rejections can include later safety tests, not just disabled guards.
 - Each update collects a fixed number of action attempts, including when episodes end early. Use `--steps-per-update` instead of `--episodes-per-update` to configure the shared budget.
+
+## 2026-12-23 — Training rejection breakdown
+
+- Guarded environment failures now report their execution stage. Training reports disabled-guard, later-test, and other rejections separately, without giving the unmasked agent a mask.
