@@ -139,19 +139,26 @@ class GuardedChoicePPOAgent:
             return float(self.policy(observation_tensor)[-1].item())
 
 
-def collect_rollout(env, agent, steps: int, horizon: int):
+def reset_guarded_episode(env, initial_x: float = 0.0):
+    env.current_state.update({'a': 0.0, 'x': initial_x})
+    env.current_step_count = 0
+    env.simulation_elapsed_time = 0.0
+    return env._get_observation()
+
+
+def collect_rollout(env, agent, steps: int, horizon: int, reset_episode=reset_guarded_episode):
     if steps < 1 or horizon < 1:
         raise ValueError("Steps and horizon must be positive.")
     transitions = []
     while len(transitions) < steps:
         episode_horizon = min(horizon, steps - len(transitions))
-        transitions.extend(collect_episode(env, agent, episode_horizon))
+        transitions.extend(collect_episode(env, agent, episode_horizon, reset_episode))
     return transitions
 
 
-def collect_episode(env, agent, horizon: int):
+def collect_episode(env, agent, horizon: int, reset_episode=reset_guarded_episode):
     transitions = []
-    observation = reset_guarded_episode(env)
+    observation = reset_episode(env)
     for step in range(horizon):
         transition, observation = collect_transition(env, agent, observation, step, horizon)
         transitions.append(transition)
@@ -173,13 +180,6 @@ def collect_transition(env, agent, observation, step, horizon):
         info.get('invalid_action_stage'),
     )
     return transition, next_observation
-
-
-def reset_guarded_episode(env):
-    env.current_state.update({'a': 0.0, 'x': 0.0})
-    env.current_step_count = 0
-    env.simulation_elapsed_time = 0.0
-    return env._get_observation()
 
 
 def compute_advantages(transitions, gamma: float = 0.99, gae_lambda: float = 0.95):
@@ -262,13 +262,14 @@ def train_guarded_choice_ppo(
     horizon: int,
     epochs: int,
     batch_size: int,
+    reset_episode=reset_guarded_episode,
 ):
     torch.manual_seed(seed)
     agent = GuardedChoicePPOAgent(env, use_action_mask)
     optimizer = torch.optim.Adam(agent.policy.parameters(), lr=3e-4)
     training_stats = []
     for _ in range(updates):
-        transitions = collect_rollout(env, agent, steps_per_update, horizon)
+        transitions = collect_rollout(env, agent, steps_per_update, horizon, reset_episode)
         training_stats.append(summarize_actions(transitions))
         ppo_update(agent.policy, optimizer, transitions, epochs, batch_size, agent.scale)
     return agent, training_stats

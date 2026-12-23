@@ -146,3 +146,8 @@ The automatic branch selection described in this entry was superseded by the gua
 ## 2026-12-23 — Training rejection breakdown
 
 - Guarded environment failures now report their execution stage. Training reports disabled-guard, later-test, and other rejections separately, without giving the unmasked agent a mask.
+
+## 2026-12-23 — State-dependent guarded comparison
+
+- Added a fixture whose guards compare the proposed action value with the observed initial `x`. The optional `--model stateful` comparison gives both agents the same seeded training and held-out evaluation states.
+- The stateful comparison uses one-step episodes so that early rejection cannot change which initial states either agent encounters. The original fixed-state comparison remains the default.

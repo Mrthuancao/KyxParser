@@ -54,6 +54,8 @@ The comparison reports accepted and rejected actions during training, both per u
 
 For guarded controller failures, the `step()` info contains `invalid_action_stage`: `disabled_guard`, `later_test`, `prefix`, or `later_control`. Other invalid actions may not have a stage. The existing `invalid_action_reason` remains unchanged.
 
+The optional `--model stateful` comparison uses a second example whose guards compare the proposed value `a` with the observed initial state `x`. Training draws `x` with replacement from 21 evenly spaced values in `[-0.5, 0.5]`; evaluation draws from the 20 midpoints between them, so its initial `x` values are held out. Each seed creates separate, reproducible training and evaluation schedules shared by both agents. This comparison uses one-step episodes to keep starting states matched even when an action is rejected; it does not demonstrate longer-horizon behavior.
+
 ## Example
 
 The following is an eligible test-led chain:

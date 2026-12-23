@@ -1,0 +1,19 @@
+Theorem "state-dependent guarded choice"
+Definitions
+    HP controlFunc ::= {
+        a := *;
+        {
+            { ?a >= x; ?a < 0.75; x := 1; }
+            ++
+            { ?a < x; ?a > -0.75; x := 2; }
+        }
+    };
+End.
+ProgramVariables
+    // @var: bound=[-1:1]
+    Real a;
+    Real x;
+End.
+Problem
+    a = 0 & x >= -0.5 & x <= 0.5 -> [{x' = 0}] true
+End.

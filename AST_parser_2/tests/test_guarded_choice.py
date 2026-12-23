@@ -2,6 +2,7 @@ import json
 import subprocess
 import sys
 import unittest
+from argparse import Namespace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -18,6 +19,7 @@ from guarded_choice_ppo import (
 )
 from generator_core import GymnasiumEnvironmentGenerator
 from keymaera_parser import KeYmaeraParser
+from scripts import train_evaluate_guarded_choice_ppo as comparison_script
 
 
 class TestGuardedChoice(unittest.TestCase):
@@ -182,6 +184,89 @@ class TestGuardedChoice(unittest.TestCase):
             for key in ('disabled_guard_rejections', 'later_test_rejections', 'other_rejections'):
                 average = sum(seed[mode]['training'][key] for seed in comparison['evaluation']) / 2
                 self.assertEqual(comparison['seed_summary'][mode][f'mean_training_{key}'], average)
+
+    def test_state_dependent_guard_uses_observed_initial_state(self):
+        model = Path(__file__).resolve().parents[2] / 'test' / 'input' / 'guarded_choice_stateful.kyx'
+        env = self._make_guarded_choice_env(model.read_text(encoding='utf-8'))
+        values = self._guarded_choice_action(0, 0.0)['values']
+        for state, expected in ((-0.25, [True, False]), (0.0, [True, False]),
+                                (0.25, [False, True])):
+            with self.subTest(initial_x=state):
+                env.current_state['x'] = state
+                observation = env._get_observation()
+                self.assertEqual(observation[env.observation_variable_names.index('x')], state)
+                self.assertEqual(env.action_masks(values).tolist(), expected)
+                self.assertEqual(env.current_state['x'], state)
+        _, _, terminated, _, info = env.step(self._guarded_choice_action(0, 0.0))
+        self.assertTrue(terminated)
+        self.assertEqual(info['invalid_action_stage'], 'disabled_guard')
+        _, _, terminated, _, _ = env.step(self._guarded_choice_action(1, 0.0))
+        self.assertFalse(terminated)
+        self.assertEqual(env.current_state['x'], 2.0)
+
+    def test_state_schedules_are_reproducible_and_use_disjoint_grids(self):
+        args = Namespace(updates=10, steps_per_update=100, eval_episodes=1000)
+        training, evaluation = comparison_script.state_schedules(3, args)
+        repeated_training, repeated_evaluation = comparison_script.state_schedules(3, args)
+        np.testing.assert_array_equal(training, repeated_training)
+        np.testing.assert_array_equal(evaluation, repeated_evaluation)
+        self.assertEqual((len(set(training)), len(set(evaluation))), (21, 20))
+        self.assertTrue(set(training).isdisjoint(evaluation))
+        self.assertGreaterEqual(float(training.min()), -0.5)
+        self.assertLessEqual(float(training.max()), 0.5)
+
+    def test_stateful_comparison_uses_same_states_and_held_out_evaluation(self):
+        args = Namespace(model='stateful', horizon=1, updates=2, steps_per_update=12,
+                         eval_episodes=12, epochs=1, batch_size=12)
+        traces = []
+        original_create = comparison_script.create_environment
+
+        def create_traced_environment(model_path):
+            env = original_create(model_path)
+            trace = []
+            traces.append(trace)
+            original_step = env.step
+
+            def record_step(action):
+                trace.append(env.current_state['x'])
+                return original_step(action)
+
+            env.step = record_step
+            return env
+
+        with patch.object(comparison_script, 'create_environment', create_traced_environment):
+            results = comparison_script.compare_seed(3, args)
+        self.assertEqual(traces[0], traces[1])
+        training, evaluation = traces[0][:24], traces[0][24:]
+        self.assertEqual((len(training), len(evaluation)), (24, 12))
+        expected_training, expected_evaluation = comparison_script.state_schedules(3, args)
+        self.assertEqual(training, expected_training.tolist())
+        self.assertEqual(evaluation, expected_evaluation.tolist())
+        self.assertGreater(len(set(training)), 1)
+        self.assertGreater(len(set(evaluation)), 1)
+        self.assertTrue(set(training).isdisjoint(evaluation))
+        for mode in ('masked', 'unmasked'):
+            self.assertEqual(results[mode]['training']['attempted_actions'], 24)
+
+    def test_stateful_comparison_rejects_multi_step_episodes(self):
+        args = Namespace(model='stateful', horizon=2, updates=1, steps_per_update=2,
+                         eval_episodes=2, epochs=1, batch_size=2)
+        with self.assertRaisesRegex(ValueError, 'one-step episodes'):
+            comparison_script.compare_seed(0, args)
+
+    def test_stateful_comparison_cli_reports_held_out_state_settings(self):
+        script = Path(__file__).resolve().parents[2] / 'scripts' / 'train_evaluate_guarded_choice_ppo.py'
+        result = subprocess.run(
+            [sys.executable, str(script), '--model', 'stateful', '--seeds', '1',
+             '--updates', '1', '--steps-per-update', '2', '--epochs', '1',
+             '--batch-size', '2', '--eval-episodes', '2'],
+            check=True, capture_output=True, text=True,
+        )
+        report = json.loads(result.stdout)
+        self.assertEqual(report['training']['model'], 'stateful')
+        self.assertIn('midpoints', report['initial_states']['evaluation'])
+        for mode in ('masked', 'unmasked'):
+            self.assertEqual(report['evaluation'][0][mode]['training']['attempted_actions'], 2)
 
     def test_guarded_choice_mask_uses_proposed_values_and_only_leading_guards(self):
         env = self._make_guarded_choice_env()

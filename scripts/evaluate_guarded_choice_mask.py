@@ -18,8 +18,7 @@ from guarded_choice_agent import GuardedChoiceAgentAdapter
 from keymaera_parser import KeYmaeraParser
 
 
-def create_environment():
-    model_path = project_root / 'test' / 'input' / 'guarded_choice.kyx'
+def create_environment(model_path=project_root / 'test' / 'input' / 'guarded_choice.kyx'):
     model = KeYmaeraParser(model_path.read_text(encoding='utf-8')).parse()
     code = GymnasiumEnvironmentGenerator('GuardedChoiceEvaluation').generate_environment_code(model)
     namespace = {'__name__': 'guarded_choice_evaluation'}

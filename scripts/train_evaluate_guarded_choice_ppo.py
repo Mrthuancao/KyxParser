@@ -1,28 +1,31 @@
-"""Compare mask-aware and unmasked hybrid PPO on one-step guarded-choice episodes.
+"""Compare mask-aware and unmasked hybrid PPO on guarded-choice episodes.
 
 Run from the project root:
     .\\.venv\\Scripts\\python.exe scripts\\train_evaluate_guarded_choice_ppo.py
+    .\\.venv\\Scripts\\python.exe scripts\\train_evaluate_guarded_choice_ppo.py --model stateful
 """
 import argparse
 import json
 import sys
 from pathlib import Path
 
+import numpy as np
+
 project_root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(project_root))
 sys.path.insert(0, str(project_root / 'AST_parser_2'))
 
-from evaluate_guarded_choice_mask import create_environment
+from scripts.evaluate_guarded_choice_mask import create_environment
 from AST_parser_2.guarded_choice_ppo import (
     reset_guarded_episode,
     train_guarded_choice_ppo,
 )
 
 
-def evaluate_agent(env, agent, episodes, horizon):
+def evaluate_agent(env, agent, episodes, horizon, reset_episode=reset_guarded_episode):
     agent.deterministic = True
     episode_results = [
-        evaluate_episode(env, agent, horizon) for _ in range(episodes)
+        evaluate_episode(env, agent, horizon, reset_episode) for _ in range(episodes)
     ]
     return {
         'average_return': sum(result[0] for result in episode_results) / episodes,
@@ -31,8 +34,8 @@ def evaluate_agent(env, agent, episodes, horizon):
     }
 
 
-def evaluate_episode(env, agent, horizon):
-    observation = reset_guarded_episode(env)
+def evaluate_episode(env, agent, horizon, reset_episode=reset_guarded_episode):
+    observation = reset_episode(env)
     episode_return, accepted, rejected = 0.0, 0, 0
     for _ in range(horizon):
         action = agent.act(observation, env)
@@ -47,21 +50,50 @@ def evaluate_episode(env, agent, horizon):
 
 def compare_seed(seed, args):
     results = {}
+    schedules = state_schedules(seed, args) if args.model == 'stateful' else None
+    if schedules is not None and args.horizon != 1:
+        raise ValueError('The stateful comparison requires one-step episodes.')
+    filename = 'guarded_choice_stateful.kyx' if schedules is not None else 'guarded_choice.kyx'
+    model_path = project_root / 'test' / 'input' / filename
     for mode, use_action_mask in (('masked', True), ('unmasked', False)):
-        env = create_environment()
+        env = create_environment(model_path)
         try:
-            results[mode] = train_and_evaluate(env, use_action_mask, seed, args)
+            resets = (
+                tuple(scheduled_reset(states) for states in schedules)
+                if schedules is not None else (reset_guarded_episode, reset_guarded_episode)
+            )
+            results[mode] = train_and_evaluate(env, use_action_mask, seed, args, *resets)
         finally:
             env.close()
     return results
 
 
-def train_and_evaluate(env, use_action_mask, seed, args):
+def state_schedules(seed, args):
+    training_grid = np.linspace(-0.5, 0.5, 21, dtype=np.float32)
+    evaluation_grid = (training_grid[:-1] + training_grid[1:]) / 2
+    training_rng = np.random.default_rng(np.random.SeedSequence([seed, 0]))
+    evaluation_rng = np.random.default_rng(np.random.SeedSequence([seed, 1]))
+    return (
+        training_rng.choice(training_grid, size=args.updates * args.steps_per_update),
+        evaluation_rng.choice(evaluation_grid, size=args.eval_episodes),
+    )
+
+
+def scheduled_reset(states):
+    states = iter(states)
+
+    def reset(env):
+        return reset_guarded_episode(env, initial_x=float(next(states)))
+
+    return reset
+
+
+def train_and_evaluate(env, use_action_mask, seed, args, training_reset, evaluation_reset):
     agent, updates = train_guarded_choice_ppo(
         env, use_action_mask, seed, args.updates, args.steps_per_update,
-        args.horizon, args.epochs, args.batch_size,
+        args.horizon, args.epochs, args.batch_size, reset_episode=training_reset,
     )
-    result = evaluate_agent(env, agent, args.eval_episodes, args.horizon)
+    result = evaluate_agent(env, agent, args.eval_episodes, args.horizon, evaluation_reset)
     result['training'] = summarize_training(updates)
     return result
 
@@ -82,6 +114,7 @@ def summarize_training(updates):
 
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--model', choices=('fixed', 'stateful'), default='fixed')
     parser.add_argument('--seeds', type=int, default=3)
     parser.add_argument('--updates', type=int, default=40)
     parser.add_argument('--steps-per-update', type=int, default=16)
@@ -90,8 +123,10 @@ def parse_args():
     parser.add_argument('--batch-size', type=int, default=64)
     parser.add_argument('--eval-episodes', type=int, default=100)
     args = parser.parse_args()
-    if min(vars(args).values()) < 1:
+    if min(value for value in vars(args).values() if isinstance(value, int)) < 1:
         parser.error('All training and evaluation settings must be positive')
+    if args.model == 'stateful' and args.horizon != 1:
+        parser.error('The stateful comparison requires --horizon 1 for matched starting states')
     return args
 
 
@@ -101,11 +136,18 @@ def main():
         {'seed': seed, **compare_seed(seed, args)}
         for seed in range(args.seeds)
     ]
-    print(json.dumps({
+    report = {
         'training': vars(args),
         'evaluation': paired_results,
         'seed_summary': summarize_results(paired_results),
-    }, indent=2))
+    }
+    if args.model == 'stateful':
+        report['initial_states'] = {
+            'training': '21 x values from -0.5 to 0.5 in increments of 0.05',
+            'evaluation': '20 midpoints between the training values',
+            'sampling': 'seeded draws with replacement, matched between agents',
+        }
+    print(json.dumps(report, indent=2))
 
 
 def summarize_results(paired_results):
