@@ -152,26 +152,33 @@ def collect_rollout(env, agent, steps: int, horizon: int, reset_episode=reset_gu
     transitions = []
     while len(transitions) < steps:
         episode_horizon = min(horizon, steps - len(transitions))
-        transitions.extend(collect_episode(env, agent, episode_horizon, reset_episode))
+        transitions.extend(collect_episode(
+            env, agent, episode_horizon, reset_episode, episode_horizon < horizon
+        ))
     return transitions
 
 
-def collect_episode(env, agent, horizon: int, reset_episode=reset_guarded_episode):
+def collect_episode(
+    env, agent, horizon: int, reset_episode=reset_guarded_episode, bootstrap_at_horizon=False
+):
     transitions = []
     observation = reset_episode(env)
     for step in range(horizon):
-        transition, observation = collect_transition(env, agent, observation, step, horizon)
+        transition, observation = collect_transition(
+            env, agent, observation, step, horizon, bootstrap_at_horizon
+        )
         transitions.append(transition)
         if transition.done:
             break
     return transitions
 
 
-def collect_transition(env, agent, observation, step, horizon):
+def collect_transition(env, agent, observation, step, horizon, bootstrap_at_horizon=False):
     action = agent.act(observation, env)
     next_observation, reward, terminated, truncated, info = env.step(action)
     done = terminated or truncated or step == horizon - 1
-    next_value = 0.0 if done else agent.estimate_value(next_observation)
+    horizon_terminal = step == horizon - 1 and not bootstrap_at_horizon
+    next_value = 0.0 if terminated or horizon_terminal else agent.estimate_value(next_observation)
     transition = Transition(
         agent.pending['observation'], agent.pending['unit_value'],
         agent.pending['branch'], agent.pending['mask'],
@@ -188,7 +195,7 @@ def compute_advantages(transitions, gamma: float = 0.99, gae_lambda: float = 0.9
     for index in reversed(range(len(transitions))):
         item = transitions[index]
         continuation = 0.0 if item.done else 1.0
-        delta = item.reward + gamma * item.next_value * continuation - item.state_value
+        delta = item.reward + gamma * item.next_value - item.state_value
         next_advantage = delta + gamma * gae_lambda * continuation * next_advantage
         advantages[index] = next_advantage
     returns = [advantage + item.state_value for advantage, item in zip(advantages, transitions)]

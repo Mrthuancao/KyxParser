@@ -1,0 +1,19 @@
+Theorem "multi-step guarded choice"
+Definitions
+    HP controlFunc ::= {
+        a := *;
+        {
+            { ?a >= x; ?a < 0.75; x := x * 0.5 + 0.25; }
+            ++
+            { ?a < x; ?a > -0.75; x := x * 0.5 - 0.25; }
+        }
+    };
+End.
+ProgramVariables
+    // @var: bound=[-1:1]
+    Real a;
+    Real x;
+End.
+Problem
+    a = 0 & x >= -0.5 & x <= 0.5 -> [{x' = 0}] true
+End.

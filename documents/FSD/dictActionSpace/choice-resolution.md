@@ -56,6 +56,8 @@ For guarded controller failures, the `step()` info contains `invalid_action_stag
 
 The optional `--model stateful` comparison uses a second example whose guards compare the proposed value `a` with the observed initial state `x`. Training draws `x` with replacement from 21 evenly spaced values in `[-0.5, 0.5]`; evaluation draws from the 20 midpoints between them, so its initial `x` values are held out. Each seed creates separate, reproducible training and evaluation schedules shared by both agents. This comparison uses one-step episodes to keep starting states matched even when an action is rejected; it does not demonstrate longer-horizon behavior.
 
+The optional `--model multistep --horizon 5` comparison uses guards based on `a` and `x`, with each successful branch updating `x` for the next decision. Both agents use the same seeded sequence of starting states by episode index, the same action-attempt budget, and identical evaluation starting states. Training may end episodes at different times, so agents can consume different numbers of starts and visit different states. Evaluation reports episode returns, rejection counts, and average episode length across the same number of episodes. Training bootstraps the critic at rollout-budget or environment truncation boundaries, but not at true termination or the configured episode horizon.
+
 ## Example
 
 The following is an eligible test-led chain:

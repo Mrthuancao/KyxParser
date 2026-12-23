@@ -3,6 +3,7 @@
 Run from the project root:
     .\\.venv\\Scripts\\python.exe scripts\\train_evaluate_guarded_choice_ppo.py
     .\\.venv\\Scripts\\python.exe scripts\\train_evaluate_guarded_choice_ppo.py --model stateful
+    .\\.venv\\Scripts\\python.exe scripts\\train_evaluate_guarded_choice_ppo.py --model multistep --horizon 5
 """
 import argparse
 import json
@@ -31,6 +32,7 @@ def evaluate_agent(env, agent, episodes, horizon, reset_episode=reset_guarded_ep
         'average_return': sum(result[0] for result in episode_results) / episodes,
         'accepted_actions': sum(result[1] for result in episode_results),
         'rejected_actions': sum(result[2] for result in episode_results),
+        'average_episode_length': sum(result[1] + result[2] for result in episode_results) / episodes,
     }
 
 
@@ -50,10 +52,16 @@ def evaluate_episode(env, agent, horizon, reset_episode=reset_guarded_episode):
 
 def compare_seed(seed, args):
     results = {}
-    schedules = state_schedules(seed, args) if args.model == 'stateful' else None
-    if schedules is not None and args.horizon != 1:
+    schedules = state_schedules(seed, args) if args.model != 'fixed' else None
+    if args.model == 'stateful' and args.horizon != 1:
         raise ValueError('The stateful comparison requires one-step episodes.')
-    filename = 'guarded_choice_stateful.kyx' if schedules is not None else 'guarded_choice.kyx'
+    if args.model == 'multistep' and args.horizon < 2:
+        raise ValueError('The multistep comparison requires at least two steps.')
+    filenames = {
+        'fixed': 'guarded_choice.kyx', 'stateful': 'guarded_choice_stateful.kyx',
+        'multistep': 'guarded_choice_multistep.kyx',
+    }
+    filename = filenames[args.model]
     model_path = project_root / 'test' / 'input' / filename
     for mode, use_action_mask in (('masked', True), ('unmasked', False)):
         env = create_environment(model_path)
@@ -114,7 +122,7 @@ def summarize_training(updates):
 
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--model', choices=('fixed', 'stateful'), default='fixed')
+    parser.add_argument('--model', choices=('fixed', 'stateful', 'multistep'), default='fixed')
     parser.add_argument('--seeds', type=int, default=3)
     parser.add_argument('--updates', type=int, default=40)
     parser.add_argument('--steps-per-update', type=int, default=16)
@@ -127,6 +135,8 @@ def parse_args():
         parser.error('All training and evaluation settings must be positive')
     if args.model == 'stateful' and args.horizon != 1:
         parser.error('The stateful comparison requires --horizon 1 for matched starting states')
+    if args.model == 'multistep' and args.horizon < 2:
+        parser.error('The multistep comparison requires --horizon of at least 2')
     return args
 
 
@@ -141,11 +151,11 @@ def main():
         'evaluation': paired_results,
         'seed_summary': summarize_results(paired_results),
     }
-    if args.model == 'stateful':
+    if args.model in ('stateful', 'multistep'):
         report['initial_states'] = {
             'training': '21 x values from -0.5 to 0.5 in increments of 0.05',
             'evaluation': '20 midpoints between the training values',
-            'sampling': 'seeded draws with replacement, matched between agents',
+            'sampling': 'seeded draws with replacement, matched by episode index',
         }
     print(json.dumps(report, indent=2))
 
@@ -158,6 +168,9 @@ def summarize_results(paired_results):
             ) / len(paired_results),
             'mean_rejected_actions': sum(
                 result[mode]['rejected_actions'] for result in paired_results
+            ) / len(paired_results),
+            'mean_episode_length': sum(
+                result[mode]['average_episode_length'] for result in paired_results
             ) / len(paired_results),
             'mean_training_rejection_rate': sum(
                 result[mode]['training']['rejection_rate'] for result in paired_results

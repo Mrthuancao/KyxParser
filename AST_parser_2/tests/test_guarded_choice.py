@@ -13,6 +13,7 @@ from guarded_choice_agent import GuardedChoiceAgentAdapter
 from guarded_choice_ppo import (
     GuardedChoicePPOAgent,
     collect_rollout,
+    compute_advantages,
     ppo_update,
     summarize_actions,
     train_guarded_choice_ppo,
@@ -267,6 +268,96 @@ class TestGuardedChoice(unittest.TestCase):
         self.assertIn('midpoints', report['initial_states']['evaluation'])
         for mode in ('masked', 'unmasked'):
             self.assertEqual(report['evaluation'][0][mode]['training']['attempted_actions'], 2)
+
+    def test_multistep_rollout_observes_changing_state(self):
+        model = Path(__file__).resolve().parents[2] / 'test' / 'input' / 'guarded_choice_multistep.kyx'
+        env = self._make_guarded_choice_env(model.read_text(encoding='utf-8'))
+        agent = GuardedChoicePPOAgent(env, use_action_mask=True)
+        with patch('guarded_choice_ppo.Beta.sample', return_value=torch.tensor([[0.625]])):
+            transitions = collect_rollout(env, agent, steps=3, horizon=3)
+        index = env.observation_variable_names.index('x')
+        self.assertEqual([item.observation[index] for item in transitions], [0.0, 0.25, 0.375])
+        self.assertEqual([item.done for item in transitions], [False, False, True])
+        self.assertFalse(any(item.rejected for item in transitions))
+        self.assertEqual(env.current_state['x'], -0.0625)
+
+    def test_rollout_budget_cutoff_bootstraps_but_episode_horizon_does_not(self):
+        env = self._make_guarded_choice_env()
+        agent = GuardedChoicePPOAgent(env, use_action_mask=True)
+        with patch('guarded_choice_ppo.Beta.sample', return_value=torch.tensor([[0.75]])):
+            with patch.object(agent, 'estimate_value', return_value=7.0):
+                cutoff = collect_rollout(env, agent, steps=2, horizon=3)
+                horizon = collect_rollout(env, agent, steps=3, horizon=3)
+        self.assertTrue(cutoff[-1].done)
+        self.assertEqual(cutoff[-1].next_value, 7.0)
+        self.assertEqual(horizon[-1].next_value, 0.0)
+        advantages, _ = compute_advantages(cutoff)
+        expected = cutoff[-1].reward + 0.99 * 7.0 - cutoff[-1].state_value
+        self.assertAlmostEqual(float(advantages[-1]), expected, places=5)
+
+    def test_multistep_environment_truncation_bootstraps(self):
+        env = self._make_guarded_choice_env()
+        agent = GuardedChoicePPOAgent(env, use_action_mask=True)
+        original_step = env.step
+
+        def truncate(action):
+            observation, reward, terminated, _, info = original_step(action)
+            return observation, reward, terminated, True, info
+
+        with patch.object(env, 'step', side_effect=truncate):
+            with patch('guarded_choice_ppo.Beta.sample', return_value=torch.tensor([[0.75]])):
+                with patch.object(agent, 'estimate_value', return_value=7.0):
+                    transitions = collect_rollout(env, agent, steps=1, horizon=3)
+                    at_horizon = collect_rollout(env, agent, steps=1, horizon=1)
+        self.assertTrue(transitions[0].done)
+        self.assertEqual(transitions[0].next_value, 7.0)
+        self.assertEqual(at_horizon[0].next_value, 0.0)
+
+    def test_multistep_rejection_does_not_bootstrap(self):
+        env = self._make_guarded_choice_env()
+        agent = GuardedChoicePPOAgent(env, use_action_mask=True)
+        with patch('guarded_choice_ppo.Beta.sample', return_value=torch.tensor([[0.95]])):
+            with patch.object(agent, 'estimate_value', return_value=7.0):
+                transition = collect_rollout(env, agent, steps=1, horizon=3)[0]
+        self.assertTrue(transition.rejected)
+        self.assertTrue(transition.done)
+        self.assertEqual(transition.next_value, 0.0)
+
+    def test_multistep_comparison_matches_initial_state_sequences(self):
+        args = Namespace(model='multistep', horizon=3, updates=2, steps_per_update=5,
+                         eval_episodes=5, epochs=1, batch_size=5)
+        traces = []
+        original_reset = comparison_script.scheduled_reset
+
+        def trace_reset(states):
+            reset = original_reset(states)
+            trace = []
+            traces.append(trace)
+
+            def record(env):
+                observation = reset(env)
+                trace.append(env.current_state['x'])
+                return observation
+
+            return record
+
+        with patch.object(comparison_script, 'scheduled_reset', side_effect=trace_reset):
+            results = comparison_script.compare_seed(3, args)
+        training_states, evaluation_states = comparison_script.state_schedules(3, args)
+        self.assertEqual(traces[0], training_states[:len(traces[0])].tolist())
+        self.assertEqual(traces[2], training_states[:len(traces[2])].tolist())
+        self.assertEqual(traces[1], traces[3])
+        self.assertEqual(traces[1], evaluation_states.tolist())
+        for mode in ('masked', 'unmasked'):
+            self.assertEqual(results[mode]['training']['attempted_actions'], 10)
+            self.assertGreaterEqual(results[mode]['average_episode_length'], 1)
+            self.assertLessEqual(results[mode]['average_episode_length'], 3)
+
+    def test_multistep_comparison_requires_multiple_steps(self):
+        args = Namespace(model='multistep', horizon=1, updates=1, steps_per_update=2,
+                         eval_episodes=2, epochs=1, batch_size=2)
+        with self.assertRaisesRegex(ValueError, 'at least two steps'):
+            comparison_script.compare_seed(0, args)
 
     def test_guarded_choice_mask_uses_proposed_values_and_only_leading_guards(self):
         env = self._make_guarded_choice_env()
