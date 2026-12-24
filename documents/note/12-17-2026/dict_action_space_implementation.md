@@ -166,3 +166,8 @@ The automatic branch selection described in this entry was superseded by the gua
 
 - Extended the simple final test-led choice to support three branches in source order. The preview, agent adapter, final validation, and repair behavior continue to use the same action shape.
 - Added a three-branch fixture and tests, including a PPO rollout and update. Nested choices, chains longer than three branches, and a final untested `else` remain unsupported in this slice.
+
+## 2026-12-23 — Longer guarded choice chains
+
+- Removed the fixed three-branch limit for simple final test-led choices. Masks, selection, and repair retain source order.
+- Added four- and six-branch tests. Nested choices, branch-local nondeterministic assignments, and a final untested `else` remain unsupported.

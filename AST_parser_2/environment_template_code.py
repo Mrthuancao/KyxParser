@@ -452,7 +452,7 @@ class KeYmaeraGymEnv(gym.Env):
         self.action_variable_names = list(value_spaces)
 
     def _extract_simple_guarded_program(self):
-        \"\"\"Return setup commands and two or three test-led alternatives.
+        \"\"\"Return setup commands and test-led alternatives from a final choice.
 
         The choice must be last, and agent-provided values must be assigned
         before it. This prepares the commands without executing them.
@@ -465,17 +465,15 @@ class KeYmaeraGymEnv(gym.Env):
         while isinstance(choice, HPBlock):
             choice = choice.program
         if not isinstance(choice, Choice):
-            raise ValueError("Guarded mode currently requires a final two- or three-branch choice.")
+            raise ValueError("Guarded mode currently requires a final choice.")
         prefix = []
         for program in programs[:-1]:
             prefix.extend(self._simple_guarded_commands(program))
-        branches = [choice.left]
-        if isinstance(choice.right, Choice):
-            if isinstance(choice.right.right, Choice):
-                raise ValueError("Guarded mode currently supports at most three branches.")
-            branches.extend((choice.right.left, choice.right.right))
-        else:
-            branches.append(choice.right)
+        branches = []
+        while isinstance(choice, Choice):
+            branches.append(choice.left)
+            choice = choice.right
+        branches.append(choice)
         alternatives = [self._simple_guarded_commands(branch) for branch in branches]
         if any(not commands or not isinstance(commands[0], Test) for commands in alternatives):
             raise ValueError("Guarded mode currently requires all branches to begin with a test.")
