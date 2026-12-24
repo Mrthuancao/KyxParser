@@ -568,6 +568,26 @@ class TestGuardedChoice(unittest.TestCase):
         agent = GuardedChoiceAgentAdapter(lambda _: {'a': 0.75}, lambda _, values, mask: 3)
         self.assertEqual(agent.act(None, env)['branch'], 3)
 
+    def test_agent_can_select_either_enabled_nonadjacent_branch(self):
+        model = self._FOUR_BRANCH_MODEL.replace('?a < 0;', '?a >= 0.5;')
+        model = model.replace('?a >= 0;', '?a < 0;')
+        model = model.replace('?a >= 0.25;', '?a < -0.5;')
+        for branch, expected_x in ((0, 1.0), (3, 4.0)):
+            with self.subTest(branch=branch):
+                env = self._make_guarded_choice_env(model)
+                values = self._guarded_choice_action(branch, 0.75)['values']
+                self.assertEqual(env.action_masks(values).tolist(), [True, False, False, True])
+                agent = GuardedChoiceAgentAdapter(
+                    lambda _: {'a': 0.75}, lambda _, values, mask: branch,
+                )
+                action = agent.act(None, env)
+                self.assertEqual(action['branch'], branch)
+                _, _, terminated, _, info = env.step(action)
+                self.assertFalse(terminated)
+                self.assertFalse(info['action_repaired'])
+                self.assertEqual(info['control_action'], branch)
+                self.assertEqual(env.current_state['x'], expected_x)
+
     def test_four_branch_disabled_selection_and_repair(self):
         env = self._make_guarded_choice_env(self._FOUR_BRANCH_MODEL)
         _, _, terminated, _, info = env.step(self._guarded_choice_action(3, -0.5))
