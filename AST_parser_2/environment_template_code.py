@@ -452,7 +452,7 @@ class KeYmaeraGymEnv(gym.Env):
         self.action_variable_names = list(value_spaces)
 
     def _extract_simple_guarded_program(self):
-        \"\"\"Return setup commands and test-led alternatives from a final choice.
+        \"\"\"Return setup commands and alternatives from a final choice.
 
         The choice must be last, and agent-provided values must be assigned
         before it. This prepares the commands without executing them.
@@ -475,8 +475,6 @@ class KeYmaeraGymEnv(gym.Env):
             choice = choice.right
         branches.append(choice)
         alternatives = [self._simple_guarded_commands(branch) for branch in branches]
-        if any(not commands or not isinstance(commands[0], Test) for commands in alternatives):
-            raise ValueError("Guarded mode currently requires all branches to begin with a test.")
         if any(
             isinstance(command, NondetAssignment)
             for commands in alternatives for command in commands
@@ -1322,7 +1320,7 @@ class KeYmaeraGymEnv(gym.Env):
             for index, commands in enumerate(self.guarded_alternatives):
                 self.current_state.clear()
                 self.current_state.update(prefix_state)
-                mask[index] = not self._execute_controller_test(commands[0])["terminated"]
+                mask[index] = not self._simple_guarded_guard_status(commands)["terminated"]
             return mask
         finally:
             self.current_state.clear()
@@ -1400,6 +1398,11 @@ class KeYmaeraGymEnv(gym.Env):
         choice_cursor[0] += 1
         return self._execute_controller_node(branch, choice_path, choice_cursor)
 
+    def _simple_guarded_guard_status(self, commands):
+        if commands and isinstance(commands[0], Test):
+            return self._execute_controller_test(commands[0])
+        return {{"terminated": False, "reward_delta": 0.0, "info": ""}}
+
     def _execute_simple_guarded_control(self, branch, invalid_mode):
         for command in self.guarded_prefix:
             status = self._execute_controller_node(command)
@@ -1407,14 +1410,14 @@ class KeYmaeraGymEnv(gym.Env):
                 status["failure_stage"] = "prefix"
                 return status
 
-        guard_status = self._execute_controller_test(self.guarded_alternatives[branch][0])
+        guard_status = self._simple_guarded_guard_status(self.guarded_alternatives[branch])
         repaired = False
         if guard_status["terminated"]:
             if invalid_mode != 'repair':
                 guard_status["failure_stage"] = "disabled_guard"
                 return guard_status
             for index, commands in enumerate(self.guarded_alternatives):
-                if index != branch and not self._execute_controller_test(commands[0])["terminated"]:
+                if index != branch and not self._simple_guarded_guard_status(commands)["terminated"]:
                     branch = index
                     repaired = True
                     break
@@ -1425,7 +1428,9 @@ class KeYmaeraGymEnv(gym.Env):
                 }
 
         status = {"terminated": False, "reward_delta": 0.0, "info": ""}
-        for command in self.guarded_alternatives[branch][1:]:
+        commands = self.guarded_alternatives[branch]
+        start = 1 if commands and isinstance(commands[0], Test) else 0
+        for command in commands[start:]:
             status = self._execute_controller_node(command)
             if status["terminated"]:
                 status["failure_stage"] = (

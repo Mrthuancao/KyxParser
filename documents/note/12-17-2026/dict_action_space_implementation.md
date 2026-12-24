@@ -171,3 +171,8 @@ The automatic branch selection described in this entry was superseded by the gua
 
 - Removed the fixed three-branch limit for simple final test-led choices. Masks, selection, and repair retain source order.
 - Added four- and six-branch tests. Nested choices, branch-local nondeterministic assignments, and a final untested `else` remain unsupported.
+
+## 2026-12-24 — Always-enabled unguarded branches
+
+- Alternatives without a leading test are always enabled, wherever they appear, even if other guards pass. They do not act as an implicit `else`.
+- The mask does not execute unguarded branches. Selected or repaired branches execute from the first command, and any later failing tests still reject the action. Nested choices and branch-local nondeterministic assignments remain unsupported.

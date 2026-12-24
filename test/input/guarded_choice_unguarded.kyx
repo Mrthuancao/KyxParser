@@ -1,0 +1,21 @@
+Theorem "guarded choice with unguarded branches"
+Definitions
+    HP controlFunc ::= {
+        a := *;
+        {
+            { x := 1; ?a < 0.75; }
+            ++
+            { ?a < 0; x := 2; }
+            ++
+            { x := 3; }
+        }
+    };
+End.
+ProgramVariables
+    // @var: bound=[-1:1]
+    Real a;
+    Real x;
+End.
+Problem
+    a = 0 & x = 0 -> [{x' = 0}] true
+End.

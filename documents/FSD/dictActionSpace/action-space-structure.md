@@ -7,7 +7,7 @@ This specification describes how the parser maps a KyX control function to a Gym
 - Each choice selected by the agent is represented by a `Discrete` selector.
 - Each nondeterministic assignment (`x := *`) selected by the agent is represented by a `Box`.
 - Nested agent decisions are represented by nested `Dict` spaces.
-- Guarded choices retain a selector: the agent chooses an alternative and the environment checks its leading test. When masking is enabled, the agent receives guard eligibility before making that choice.
+- Guarded choices retain a selector: the agent chooses an alternative and the environment checks any leading test. An alternative without a leading test is always enabled. When masking is enabled, the agent receives guard eligibility before making that choice.
 
 See [Choice Resolution](./choice-resolution.md) for how the agent and environment divide control choices.
 

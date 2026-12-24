@@ -33,6 +33,9 @@ class TestGuardedChoice(unittest.TestCase):
     _FOUR_BRANCH_MODEL = (
         Path(__file__).resolve().parents[2] / 'test' / 'input' / 'guarded_choice_four_branch.kyx'
     ).read_text(encoding='utf-8')
+    _UNGUARDED_MODEL = (
+        Path(__file__).resolve().parents[2] / 'test' / 'input' / 'guarded_choice_unguarded.kyx'
+    ).read_text(encoding='utf-8')
 
     def _make_guarded_choice_env(self, model_text=None, **config):
         if model_text is None:
@@ -524,7 +527,6 @@ class TestGuardedChoice(unittest.TestCase):
     def test_three_branch_rejects_unsupported_choice_shapes(self):
         third = '{ ?a >= 0.5; ?a < 0.9; x := 3; }'
         cases = (
-            ('{ x := 3; }', 'all branches to begin with a test'),
             ('{ ?a >= 0.5; a := *; x := 3; }', 'agent values before the choice'),
             ('{ ?a >= 0.5; { { ?a > 0; x := 3; } ++ { ?a <= 0; x := 4; } } }',
              'only assignments and tests'),
@@ -594,8 +596,8 @@ class TestGuardedChoice(unittest.TestCase):
         _, _, terminated, _, _ = env.step(self._guarded_choice_action(5, 0.75))
         self.assertFalse(terminated)
         self.assertEqual(env.current_state['x'], 6.0)
-        invalid = model.replace('{ ?a >= 0.5; x := 6; }', '{ x := 6; }')
-        with self.assertRaisesRegex(ValueError, 'all branches to begin with a test'):
+        invalid = model.replace('{ ?a >= 0.5; x := 6; }', '{ ?a >= 0.5; a := *; x := 6; }')
+        with self.assertRaisesRegex(ValueError, 'agent values before the choice'):
             self._make_guarded_choice_env(invalid)
 
     def test_four_branch_checks_last_branch_value_bounds(self):
@@ -605,6 +607,83 @@ class TestGuardedChoice(unittest.TestCase):
         config['branches']['branch_3'] = different
         with self.assertRaisesRegex(ValueError, 'inconsistent value bounds'):
             self._make_guarded_choice_env(self._FOUR_BRANCH_MODEL, action_space_bounds=config)
+
+    def test_unguarded_branches_are_always_enabled_without_mutating_state(self):
+        env = self._make_guarded_choice_env(self._UNGUARDED_MODEL)
+        original_state = dict(env.current_state)
+        for value, expected in ((-0.5, [True, True, True]), (0.5, [True, False, True]),
+                                (1.0, [True, False, True])):
+            with self.subTest(value=value):
+                values = self._guarded_choice_action(0, value)['values']
+                self.assertEqual(env.action_masks(values).tolist(), expected)
+                self.assertEqual(env.current_state, original_state)
+
+    def test_unguarded_branches_execute_with_other_guards_enabled(self):
+        for branch, expected in ((0, 1.0), (1, 2.0), (2, 3.0)):
+            with self.subTest(branch=branch):
+                env = self._make_guarded_choice_env(self._UNGUARDED_MODEL)
+                agent = GuardedChoiceAgentAdapter(
+                    lambda _: {'a': -0.5}, lambda _, values, mask: branch,
+                )
+                _, _, terminated, _, info = env.step(agent.act(None, env))
+                self.assertFalse(terminated)
+                self.assertNotIn('invalid_action_stage', info)
+                self.assertEqual(env.current_state['x'], expected)
+
+    def test_middle_unguarded_branch_is_enabled_and_can_be_repaired_to(self):
+        model = self._UNGUARDED_MODEL.replace('x := 1; ?a < 0.75;', '?a >= 0; x := 1;')
+        model = model.replace('?a < 0; x := 2;', 'x := 2;')
+        model = model.replace('x := 3;', '?a < 0; x := 3;')
+        env = self._make_guarded_choice_env(model, invalid_action_mode='repair')
+        values = self._guarded_choice_action(0, -0.5)['values']
+        self.assertEqual(env.action_masks(values).tolist(), [False, True, True])
+        _, _, terminated, _, info = env.step(self._guarded_choice_action(0, -0.5))
+        self.assertFalse(terminated)
+        self.assertTrue(info['action_repaired'])
+        self.assertEqual(info['control_action'], 1)
+        self.assertEqual(env.current_state['x'], 2.0)
+
+    def test_choice_with_only_unguarded_branches(self):
+        model = self._UNGUARDED_MODEL.replace('?a < 0; x := 2;', 'x := 2;')
+        env = self._make_guarded_choice_env(model)
+        values = self._guarded_choice_action(0, 0.5)['values']
+        self.assertEqual(env.action_masks(values).tolist(), [True, True, True])
+        _, _, terminated, _, _ = env.step(self._guarded_choice_action(1, 0.5))
+        self.assertFalse(terminated)
+        self.assertEqual(env.current_state['x'], 2.0)
+
+    def test_unguarded_branch_later_test_is_validated_without_repair(self):
+        env = self._make_guarded_choice_env(self._UNGUARDED_MODEL, invalid_action_mode='repair')
+        values = self._guarded_choice_action(0, 1.0)['values']
+        self.assertEqual(env.action_masks(values).tolist(), [True, False, True])
+        _, _, terminated, _, info = env.step(self._guarded_choice_action(0, 1.0))
+        self.assertTrue(terminated)
+        self.assertEqual(info['invalid_action_stage'], 'later_test')
+        self.assertFalse(info['action_repaired'])
+        self.assertEqual(env.current_state['x'], 0.0)
+
+    def test_repair_uses_first_unguarded_branch_and_checks_later_tests(self):
+        env = self._make_guarded_choice_env(self._UNGUARDED_MODEL, invalid_action_mode='repair')
+        _, _, terminated, _, info = env.step(self._guarded_choice_action(1, 0.5))
+        self.assertFalse(terminated)
+        self.assertTrue(info['action_repaired'])
+        self.assertEqual(info['control_action'], 0)
+        self.assertEqual(env.current_state['x'], 1.0)
+        env = self._make_guarded_choice_env(self._UNGUARDED_MODEL, invalid_action_mode='repair')
+        _, _, terminated, _, info = env.step(self._guarded_choice_action(1, 1.0))
+        self.assertTrue(terminated)
+        self.assertTrue(info['action_repaired'])
+        self.assertEqual(info['invalid_action_stage'], 'later_test')
+        self.assertEqual(env.current_state['x'], 0.0)
+
+    def test_repair_can_select_a_final_unguarded_branch(self):
+        model = self._UNGUARDED_MODEL.replace('x := 1; ?a < 0.75;', '?a < -0.75; x := 1;')
+        env = self._make_guarded_choice_env(model, invalid_action_mode='repair')
+        _, _, terminated, _, info = env.step(self._guarded_choice_action(0, 0.5))
+        self.assertFalse(terminated)
+        self.assertTrue(info['action_repaired'])
+        self.assertEqual(info['control_action'], 2)
+        self.assertEqual(env.current_state['x'], 3.0)
 
     def test_guarded_choice_mask_runs_prefix_without_changing_state(self):
         model_text = self._GUARDED_CHOICE_MODEL.replace(
@@ -755,8 +834,8 @@ class TestGuardedChoice(unittest.TestCase):
         self.assertFalse(info['action_repaired'])
 
     def test_guarded_choice_rejects_unsupported_controller_and_mode(self):
-        model_text = self._GUARDED_CHOICE_MODEL.replace('?a < 0;', 'x := 2; ?a < 0;')
-        with self.assertRaisesRegex(ValueError, 'all branches to begin with a test'):
+        model_text = self._GUARDED_CHOICE_MODEL.replace('?a < 0;', '?a < 0; a := *;')
+        with self.assertRaisesRegex(ValueError, 'agent values before the choice'):
             self._make_guarded_choice_env(model_text)
         with self.assertRaisesRegex(ValueError, 'Unsupported control_choice_mode'):
             self._make_guarded_choice_env(control_choice_mode='hybrid')

@@ -32,7 +32,7 @@ The detailed requirements are in:
 
 ## 4. Cross-Cutting Defaults
 
-- `control_choice_mode` is planned to default to `guarded`: the agent selects alternatives and the environment checks their leading tests. The current implementation still defaults to `agent`.
+- `control_choice_mode` is planned to default to `guarded`: the agent selects alternatives and the environment checks any leading tests. Alternatives without a leading test are always enabled. The current implementation still defaults to `agent`.
 - Masking is planned as a separate setting, enabled by default and independently disableable for unmasked evaluation. The agent proposes guard-dependent values and uses the resulting mask before selecting a branch; the environment still validates the final action.
 - For guarded choices, `invalid_action_mode` defaults to `penalize`; developers may select `repair` to replace a disabled selection with the first enabled alternative.
 - Variable metadata bounds are authoritative when constructing a continuous `Box`; KyX tests are still checked at runtime.
@@ -45,7 +45,7 @@ The detailed requirements are in:
 
 - Preserve nested control-function structure.
 - Generate Gymnasium action spaces for discrete and continuous choices.
-- Resolve eligible test-led choice chains according to `control_choice_mode`.
+- Resolve choice chains, including alternatives without leading tests, according to `control_choice_mode`.
 - Provide guard-based branch masks for mask-aware agents, without mutating the live state.
 - Validate selected actions against applicable KyX tests.
 - Track symbol roles and classify initial-state predicates for sampling and diagnostics.
@@ -55,7 +55,7 @@ The detailed requirements are in:
 - Converting arbitrary complex predicates into `Box` bounds. Complex guards remain available for runtime validation; broader constraint-to-bound conversion is future work.
 - Directly masking continuous action values. The planned mask identifies enabled discrete branches for proposed continuous values; it does not guarantee those values satisfy later safety tests.
 
-A mask preview and prototype mask-aware agents are implemented for simple guarded controllers with two or more test-led branches. General mask-aware integration and the planned default setting are not implemented yet. Final actions still use the termination, penalty, or configured repair behavior in [Invalid Action Handling](./invalid-action-handling.md).
+A mask preview and prototype mask-aware agents are implemented for simple guarded controllers with two or more branches, with or without leading tests. General mask-aware integration and the planned default setting are not implemented yet. Final actions still use the termination, penalty, or configured repair behavior in [Invalid Action Handling](./invalid-action-handling.md).
 
 ## 6. Verification Summary
 

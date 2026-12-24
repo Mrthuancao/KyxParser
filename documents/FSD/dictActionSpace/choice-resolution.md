@@ -9,29 +9,24 @@ Expose `control_choice_mode` as an environment configuration setting:
 | Mode | Behavior |
 | --- | --- |
 | `agent` | The agent selects every `++` alternative; tests execute normally on the selected path. |
-| `guarded` | **Planned default.** The agent selects every alternative; the environment checks eligibility for test-led choices at any nesting level and handles disabled selections according to `invalid_action_mode`. |
+| `guarded` | **Planned default.** The agent selects every alternative; the environment checks leading guards at any nesting level and handles disabled selections according to `invalid_action_mode`. |
 | `hybrid` | Planned mode: the agent selects every alternative; guarded eligibility handling applies to eligible nested choices while top-level choices retain agent-mode behavior. |
 
 Unsupported mode values must produce a clear configuration error.
 
 Masking is a separate setting, not another `control_choice_mode`. It is planned to be enabled by default for choices eligible for guarded handling. Developers can disable it to evaluate an agent without a mask, without changing `control_choice_mode` or `invalid_action_mode`. The setting and agent-facing interface remain to be defined.
 
-The current implementation defaults to `agent`. Its opt-in `guarded` mode supports only a simple controller with a final test-led choice of two or more branches; see the [implementation diary](../../note/12-17-2026/dict_action_space_implementation.md). A mask preview and prototype mask-aware agents are available for this controller, but a general masking setting, general guarded choices, and `hybrid` mode are not implemented yet.
+The current implementation defaults to `agent`. Its opt-in `guarded` mode supports only a simple controller with a final choice of two or more branches, with or without leading guards; see the [implementation diary](../../note/12-17-2026/dict_action_space_implementation.md). A mask preview and prototype mask-aware agents are available for this controller, but a general masking setting, general guarded choices, and `hybrid` mode are not implemented yet.
 
-## Eligible Test-Led Choice Chains
+## Choice Chains
 
-A `++` chain is eligible for guarded handling when:
+The agent selects an alternative, even when only one alternative is enabled. An alternative that begins with a test (`? condition;`) is enabled when that test passes. An alternative without a leading test is always enabled, regardless of its position or whether other guards pass. It is not an implicit `else`.
 
-- Every alternative before the last begins with a test (`? condition;`).
-- The last alternative either begins with a test or has no leading test and acts as an optional `else`.
-
-The agent selects an alternative, even when only one alternative is enabled. A test-led alternative is enabled when its leading test passes. An untested final `else` is enabled only when none of the earlier leading tests pass. If no alternative is enabled, the action is invalid.
-
-A choice that does not match this structure retains agent-mode behavior; the parser must not guess that it is an `if` chain.
+If no alternative is enabled, the action is invalid. Tests appearing after another command are executed when the selected alternative runs; they do not determine guard eligibility.
 
 ## Masking and Guard Semantics
 
-- The test at the start of an alternative determines whether that alternative is enabled.
+- The test at the start of an alternative, if present, determines whether that alternative is enabled. An alternative without a leading test is always enabled.
 - In mask mode, the agent proposes the values needed to evaluate the guards before selecting an alternative. The environment evaluates the guards against the current state and proposed values, then provides a mask identifying the enabled alternatives.
 - A mask-aware agent uses that mask to select an enabled alternative. The mask must not change the environment state or execute an alternative. If no alternative is enabled, the action is rejected; the agent must not be asked to choose from an all-disabled mask.
 - If multiple alternatives are enabled, the agent's selection decides which one runs.
@@ -44,7 +39,7 @@ Guarded choices retain a `Discrete` action field because the agent must select a
 
 The mask covers leading guards only; it does not certify that later safety tests will pass or make arbitrary continuous values safe. The agent integration must consume the mask before selecting a branch: a Gymnasium `Dict` space alone does not enforce it. The system must not silently claim masking is protecting an agent that cannot consume it. The mask interface must account for the values and controller prefix needed to evaluate each guard, including nested choices, without changing live state. Its general API and handling of choices whose required values are not yet available remain design work.
 
-For the current simple guarded controller, callers can use `env.action_masks(values)` before selecting a branch, where `values` has the same keys and scalar values as the action's `values` field. It returns a Boolean array in branch order, including all `False` when no guard passes; callers must not select from that mask. Invalid values or a failed prefix raise a `ValueError`, and evaluation errors are surfaced. This preview does not select an action, terminate an episode, or make an agent consume the mask. `step()` continues to validate the final action.
+For the current simple guarded controller, callers can use `env.action_masks(values)` before selecting a branch, where `values` has the same keys and scalar values as the action's `values` field. It returns a Boolean array in branch order, including all `False` when no branch is enabled; callers must not select from that mask. Invalid values or a failed prefix raise a `ValueError`, and evaluation errors are surfaced. This preview does not select an action, terminate an episode, or make an agent consume the mask. `step()` continues to validate the final action.
 
 `GuardedChoiceAgentAdapter` is a prototype integration for this guarded action shape. It asks a value policy for continuous values, passes the observation, proposed values, and mask to a branch policy, and rejects disabled selections before calling `step()`. Disabling the adapter's mask leaves final environment validation active. This adapter does not train a policy and is not the environment's default masking configuration.
 
@@ -91,7 +86,8 @@ In mask mode, after the agent proposes `a`, the environment uses the current sta
 - The final action is validated even after masking; stale or ignored masks cannot bypass invalid-action handling.
 - A passing guard mask does not bypass later safety tests.
 - When several guards pass, the agent can select any enabled alternative.
+- An alternative without a leading test is always enabled, including when another alternative's guard passes; later tests still execute normally.
 - A disabled selection is penalized by default; repair mode chooses the first enabled alternative in source order.
 - A single enabled alternative must still be selected by the agent.
-- Ineligible choices retain agent-mode behavior.
+- If no alternatives have leading tests, every alternative is enabled.
 - No-enabled-path and test-evaluation failures are reported consistently.
