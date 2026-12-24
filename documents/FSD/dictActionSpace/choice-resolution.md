@@ -55,6 +55,22 @@ The optional `--model multistep --horizon 5` comparison uses guards based on `a`
 
 Each trained policy is evaluated twice, with the mask enabled and disabled, using the same evaluation starts. Per-seed `evaluation_modes` and seed summaries report all four training/evaluation combinations, including disabled-guard, later-test, and other rejection counts. The top-level evaluation metrics retain the matching training/evaluation mask mode. Evaluation uses deterministic actions; different choices may produce different later states. The mask is never passed to an unmasked evaluation policy, and environment-side validation remains active.
 
+## Nested Choice Example
+
+The [nested example](../../../test/input/guarded_choice_nested.kyx) proposes `a` before an outer choice. Outer branch 0 requires `a >= 0`, assigns `x := a`, and then contains an inner choice. Outer branch 1 requires `a < 0` and assigns `x := -1; y := 3`.
+
+The inner choice tests the updated `x`: branch 0 requires `x >= 0.5` and sets `y := 1`; branch 1 requires `x < 0.5` and sets `y := 2`. With initial `x = 0` and `y = 0`, the intended behavior is:
+
+| Proposed `a` | Outer mask | Selected outer branch | Inner mask | Result |
+| --- | --- | --- | --- | --- |
+| `0.75` | `[True, False]` | 0 | `[True, False]` | `x = 0.75, y = 1` |
+| `0.25` | `[True, False]` | 0 | `[False, True]` | `x = 0.25, y = 2` |
+| `-0.25` | `[False, True]` | 1 | Not applicable | `x = -1, y = 3` |
+
+These are intended nested-choice semantics, not an implemented action or mask API. To preview the inner mask, the environment needs the proposed `a` and selected outer branch, and must evaluate the selected path up to the inner choice on temporary state. It must not change live state, including if preview fails. A failed prefix must be reported rather than producing an inner mask; the inactive inner choice in outer branch 1 needs no mask. The agent selects each enabled choice, and the final action is validated again during execution.
+
+The nested action shape and preview API remain design work. The current guarded implementation rejects this example; `agent` mode still represents complete flattened paths rather than nested selectors.
+
 ## Example
 
 The following is an eligible test-led chain:
