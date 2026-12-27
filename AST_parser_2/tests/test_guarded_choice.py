@@ -36,6 +36,9 @@ class TestGuardedChoice(unittest.TestCase):
     _UNGUARDED_MODEL = (
         Path(__file__).resolve().parents[2] / 'test' / 'input' / 'guarded_choice_unguarded.kyx'
     ).read_text(encoding='utf-8')
+    _NESTED_MODEL = (
+        Path(__file__).resolve().parents[2] / 'test' / 'input' / 'guarded_choice_nested.kyx'
+    ).read_text(encoding='utf-8')
 
     def _make_guarded_choice_env(self, model_text=None, **config):
         if model_text is None:
@@ -57,6 +60,14 @@ class TestGuardedChoice(unittest.TestCase):
     @staticmethod
     def _guarded_choice_action(branch, value):
         return {'branch': branch, 'values': {'a': np.asarray(value, dtype=np.float32)}}
+
+    @staticmethod
+    def _nested_choice_action(branch, value, inner):
+        return {
+            'branch': branch,
+            'values': {'a': np.asarray(value, dtype=np.float32)},
+            'branch_0': {'branch': inner},
+        }
 
     @staticmethod
     def _record_scheduled_reset(states, traces, original_reset):
@@ -528,7 +539,8 @@ class TestGuardedChoice(unittest.TestCase):
         third = '{ ?a >= 0.5; ?a < 0.9; x := 3; }'
         cases = (
             ('{ ?a >= 0.5; a := *; x := 3; }', 'agent values before the choice'),
-            ('{ ?a >= 0.5; { { ?a > 0; x := 3; } ++ { ?a <= 0; x := 4; } } }',
+            ('{ ?a >= 0.5; { { ?a > 0; { { ?a > 0.5; x := 3; } ++ '
+             '{ ?a <= 0.5; x := 4; } } } ++ { ?a <= 0; x := 4; } } }',
              'only assignments and tests'),
         )
         for replacement, message in cases:
@@ -627,6 +639,171 @@ class TestGuardedChoice(unittest.TestCase):
         config['branches']['branch_3'] = different
         with self.assertRaisesRegex(ValueError, 'inconsistent value bounds'):
             self._make_guarded_choice_env(self._FOUR_BRANCH_MODEL, action_space_bounds=config)
+
+    def test_nested_masks_use_selected_outer_branch_without_changing_state(self):
+        env = self._make_guarded_choice_env(self._NESTED_MODEL)
+        original_state = dict(env.current_state)
+        self.assertEqual(set(env.action_space.spaces), {'branch', 'values', 'branch_0'})
+        self.assertEqual(env.action_space['branch'].n, 2)
+        self.assertEqual(env.action_space['branch_0']['branch'].n, 2)
+        for value, expected in ((0.75, [True, False]), (0.25, [False, True])):
+            with self.subTest(value=value):
+                values = self._nested_choice_action(0, value, 0)['values']
+                self.assertEqual(env.action_masks(values).tolist(), [True, False])
+                self.assertEqual(env.action_masks(values, branch_path=(0,)).tolist(), expected)
+                self.assertEqual(env.current_state, original_state)
+        values = self._nested_choice_action(1, -0.25, 0)['values']
+        self.assertEqual(env.action_masks(values).tolist(), [False, True])
+        self.assertEqual(env.current_state, original_state)
+
+    def test_nested_actions_execute_selected_path_and_ignore_inactive_selector(self):
+        cases = ((0, 0.75, 0, 0.75, 1.0), (0, 0.25, 1, 0.25, 2.0),
+                 (1, -0.25, 0, -1.0, 3.0), (1, -0.25, 1, -1.0, 3.0))
+        for branch, value, inner, expected_x, expected_y in cases:
+            with self.subTest(branch=branch, value=value, inner=inner):
+                env = self._make_guarded_choice_env(self._NESTED_MODEL)
+                action = self._nested_choice_action(branch, value, inner)
+                self.assertTrue(env.action_space.contains(action))
+                _, _, terminated, truncated, info = env.step(action)
+                self.assertFalse(terminated)
+                self.assertFalse(truncated)
+                self.assertFalse(info['action_repaired'])
+                self.assertEqual((env.current_state['x'], env.current_state['y']),
+                                 (expected_x, expected_y))
+
+    def test_agent_can_select_either_enabled_nested_branch(self):
+        model = self._NESTED_MODEL.replace('?x >= 0.5;', '?x >= 0;')
+        model = model.replace('?x < 0.5;', '?x >= 0;')
+        for inner, expected_y in ((0, 1.0), (1, 2.0)):
+            with self.subTest(inner=inner):
+                env = self._make_guarded_choice_env(model)
+                action = self._nested_choice_action(0, 0.25, inner)
+                self.assertEqual(env.action_masks(action['values'], branch_path=(0,)).tolist(),
+                                 [True, True])
+                _, _, terminated, _, info = env.step(action)
+                self.assertFalse(terminated)
+                self.assertFalse(info['action_repaired'])
+                self.assertEqual(env.current_state['y'], expected_y)
+
+    def test_nested_step_revalidates_both_guards_and_restores_state(self):
+        for branch, value, inner in ((1, 0.75, 0), (0, 0.75, 1)):
+            with self.subTest(branch=branch, inner=inner):
+                env = self._make_guarded_choice_env(self._NESTED_MODEL)
+                original_state = dict(env.current_state)
+                _, _, terminated, _, info = env.step(self._nested_choice_action(branch, value, inner))
+                self.assertTrue(terminated)
+                self.assertEqual(info['invalid_action_stage'], 'disabled_guard')
+                self.assertEqual(env.current_state, original_state)
+
+    def test_nested_mask_rejects_bad_paths_and_disabled_outer_branch(self):
+        env = self._make_guarded_choice_env(self._NESTED_MODEL)
+        values = self._nested_choice_action(0, 0.75, 0)['values']
+        for path in ((1,), (2,), (-1,), (True,), (0, 0), '0'):
+            with self.subTest(path=path):
+                with self.assertRaises(ValueError):
+                    env.action_masks(values, branch_path=path)
+        values = self._nested_choice_action(1, -0.25, 0)['values']
+        with self.assertRaisesRegex(ValueError, 'disabled'):
+            env.action_masks(values, branch_path=(0,))
+
+    def test_nested_mask_restores_state_and_handler_on_prefix_failure(self):
+        model = self._NESTED_MODEL.replace('x := a;', 'x := a; ?x < 0.5;')
+        env = self._make_guarded_choice_env(model)
+        original_state = dict(env.current_state)
+        original_handler = lambda name: -1.0
+        env._nondeterministic_assignment_handler = original_handler
+        values = self._nested_choice_action(0, 0.75, 0)['values']
+        with self.assertRaisesRegex(ValueError, 'prefix failed'):
+            env.action_masks(values, branch_path=(0,))
+        self.assertEqual(env.current_state, original_state)
+        self.assertIs(env._nondeterministic_assignment_handler, original_handler)
+        _, _, terminated, _, info = env.step(self._nested_choice_action(0, 0.75, 0))
+        self.assertTrue(terminated)
+        self.assertEqual(info['invalid_action_stage'], 'later_test')
+        self.assertEqual(env.current_state, original_state)
+
+    def test_nested_mask_restores_state_on_guard_evaluation_error(self):
+        model = self._NESTED_MODEL.replace('?x >= 0.5;', '?1/x > 0;')
+        env = self._make_guarded_choice_env(model)
+        original_state = dict(env.current_state)
+        values = self._nested_choice_action(0, 0.0, 0)['values']
+        with self.assertRaisesRegex(RuntimeError, 'Error evaluating expression'):
+            env.action_masks(values, branch_path=(0,))
+        self.assertEqual(env.current_state, original_state)
+        self.assertFalse(hasattr(env, '_nondeterministic_assignment_handler'))
+        with self.assertRaisesRegex(RuntimeError, 'Error evaluating expression'):
+            env.step(self._nested_choice_action(0, 0.0, 0))
+        self.assertEqual(env.current_state, original_state)
+        self.assertFalse(hasattr(env, '_nondeterministic_assignment_handler'))
+
+    def test_nested_choices_can_be_unguarded_at_both_levels(self):
+        model = self._NESTED_MODEL.replace('?a >= 0;', 'x := 0;')
+        model = model.replace('?x >= 0.5; y := 1;', 'y := 1;')
+        env = self._make_guarded_choice_env(model)
+        values = self._nested_choice_action(0, -0.25, 0)['values']
+        self.assertEqual(env.action_masks(values).tolist(), [True, True])
+        self.assertEqual(env.action_masks(values, branch_path=(0,)).tolist(), [True, True])
+        _, _, terminated, _, _ = env.step(self._nested_choice_action(0, -0.25, 0))
+        self.assertFalse(terminated)
+        self.assertEqual((env.current_state['x'], env.current_state['y']), (-0.25, 1.0))
+
+    def test_both_outer_branches_can_have_nested_choices(self):
+        model = self._NESTED_MODEL.replace(
+            '?a < 0; x := -1; y := 3;',
+            '?a < 0; x := -1; { { ?x < 0; y := 3; } ++ { ?x >= 0; y := 4; } }',
+        )
+        env = self._make_guarded_choice_env(model)
+        action = self._nested_choice_action(1, -0.25, 0)
+        action['branch_1'] = {'branch': 0}
+        self.assertTrue(env.action_space.contains(action))
+        self.assertEqual(env.action_masks(action['values'], branch_path=(1,)).tolist(), [True, False])
+        _, _, terminated, _, _ = env.step(action)
+        self.assertFalse(terminated)
+        self.assertEqual((env.current_state['x'], env.current_state['y']), (-1.0, 3.0))
+
+    def test_nested_action_validates_inactive_selector_and_structure(self):
+        env = self._make_guarded_choice_env(self._NESTED_MODEL)
+        action = self._nested_choice_action(1, -0.25, 2)
+        _, _, terminated, _, info = env.step(action)
+        self.assertTrue(terminated)
+        self.assertEqual(info['invalid_action_reason'], 'action_value_outside_space')
+        action = self._nested_choice_action(1, -0.25, True)
+        with self.assertRaises(ValueError):
+            env.step(action)
+        action = self._nested_choice_action(1, -0.25, 0)
+        del action['branch_0']
+        with self.assertRaises(ValueError):
+            env.step(action)
+
+    def test_nested_checks_bounds_for_every_flattened_path(self):
+        bounds = {'a': {'min': '-1.0', 'max': '1.0'}}
+        different = {'a': {'min': '-1.0', 'max': '0.5'}}
+        config = {'branches': {'branch_0': bounds, 'branch_1': bounds, 'branch_2': different}}
+        with self.assertRaisesRegex(ValueError, 'inconsistent value bounds'):
+            self._make_guarded_choice_env(self._NESTED_MODEL, action_space_bounds=config)
+
+    def test_nested_choice_followed_by_commands_is_not_supported(self):
+        model = self._NESTED_MODEL.replace(
+            '{ ?x < 0.5; y := 2; }\n                }',
+            '{ ?x < 0.5; y := 2; }\n                }; x := 0;',
+        )
+        self.assertNotEqual(model, self._NESTED_MODEL)
+        with self.assertRaisesRegex(ValueError, 'only assignments and tests'):
+            self._make_guarded_choice_env(model)
+
+    def test_nested_repair_is_explicitly_unsupported(self):
+        with self.assertRaisesRegex(ValueError, 'repair.*nested'):
+            self._make_guarded_choice_env(self._NESTED_MODEL, invalid_action_mode='repair')
+        env = self._make_guarded_choice_env(self._NESTED_MODEL)
+        env.config['invalid_action_mode'] = 'repair'
+        with self.assertRaisesRegex(ValueError, 'repair.*nested'):
+            env.step(self._nested_choice_action(0, 0.75, 0))
+
+    def test_simple_adapter_rejects_nested_action_space(self):
+        env = self._make_guarded_choice_env(self._NESTED_MODEL)
+        agent = GuardedChoiceAgentAdapter(lambda _: {'a': 0.75}, lambda _, values, mask: 0)
+        with self.assertRaisesRegex(ValueError, 'nested'):
+            agent.act(None, env)
 
     def test_unguarded_branches_are_always_enabled_without_mutating_state(self):
         env = self._make_guarded_choice_env(self._UNGUARDED_MODEL)

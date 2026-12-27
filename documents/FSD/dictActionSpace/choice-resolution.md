@@ -16,7 +16,7 @@ Unsupported mode values must produce a clear configuration error.
 
 Masking is a separate setting, not another `control_choice_mode`. It is planned to be enabled by default for choices eligible for guarded handling. Developers can disable it to evaluate an agent without a mask, without changing `control_choice_mode` or `invalid_action_mode`. The setting and agent-facing interface remain to be defined.
 
-The current implementation defaults to `agent`. Its opt-in `guarded` mode supports only a simple controller with a final choice of two or more branches, with or without leading guards; see the [implementation diary](../../note/12-17-2026/dict_action_space_implementation.md). A mask preview and prototype mask-aware agents are available for this controller, but a general masking setting, general guarded choices, and `hybrid` mode are not implemented yet.
+The current implementation defaults to `agent`. Its opt-in `guarded` mode supports a final choice of two or more branches, with or without leading guards, and a limited nested choice described below; see the [implementation diary](../../note/12-17-2026/dict_action_space_implementation.md). A mask preview and prototype mask-aware agents are available for simple choices, but a general masking setting, general guarded choices, and `hybrid` mode are not implemented yet.
 
 ## Choice Chains
 
@@ -39,9 +39,9 @@ Guarded choices retain a `Discrete` action field because the agent must select a
 
 The mask covers leading guards only; it does not certify that later safety tests will pass or make arbitrary continuous values safe. The agent integration must consume the mask before selecting a branch: a Gymnasium `Dict` space alone does not enforce it. The system must not silently claim masking is protecting an agent that cannot consume it. The mask interface must account for the values and controller prefix needed to evaluate each guard, including nested choices, without changing live state. Its general API and handling of choices whose required values are not yet available remain design work.
 
-For the current simple guarded controller, callers can use `env.action_masks(values)` before selecting a branch, where `values` has the same keys and scalar values as the action's `values` field. It returns a Boolean array in branch order, including all `False` when no branch is enabled; callers must not select from that mask. Invalid values or a failed prefix raise a `ValueError`, and evaluation errors are surfaced. This preview does not select an action, terminate an episode, or make an agent consume the mask. `step()` continues to validate the final action.
+For the current guarded controllers, callers can use `env.action_masks(values)` before selecting an outer branch, where `values` has the same keys and scalar values as the action's `values` field. It returns a Boolean array in branch order, including all `False` when no branch is enabled; callers must not select from that mask. Invalid values or a failed prefix raise a `ValueError`, and evaluation errors are surfaced. This preview does not select an action, terminate an episode, or make an agent consume the mask. `step()` continues to validate the final action.
 
-`GuardedChoiceAgentAdapter` is a prototype integration for this guarded action shape. It asks a value policy for continuous values, passes the observation, proposed values, and mask to a branch policy, and rejects disabled selections before calling `step()`. Disabling the adapter's mask leaves final environment validation active. This adapter does not train a policy and is not the environment's default masking configuration.
+`GuardedChoiceAgentAdapter` is a prototype integration for the simple guarded action shape. It asks a value policy for continuous values, passes the observation, proposed values, and mask to a branch policy, and rejects disabled selections before calling `step()`. Disabling the adapter's mask leaves final environment validation active. This adapter does not train a policy and is not the environment's default masking configuration.
 
 `GuardedChoicePPOAgent` is a training prototype for one scalar continuous value and a branch selector. Its PPO policy samples a bounded value, conditions the branch head on that proposal, and applies the guard mask before sampling the branch. Its branch head is sized from the simple guarded controller's action space. `scripts/train_evaluate_guarded_choice_ppo.py` compares masked and unmasked agents on two-branch examples; final environment validation stays enabled in both modes. This is not a general hybrid-action PPO implementation.
 
@@ -67,9 +67,13 @@ The inner choice tests the updated `x`: branch 0 requires `x >= 0.5` and sets `y
 | `0.25` | `[True, False]` | 0 | `[False, True]` | `x = 0.25, y = 2` |
 | `-0.25` | `[False, True]` | 1 | Not applicable | `x = -1, y = 3` |
 
-These are intended nested-choice semantics, not an implemented action or mask API. To preview the inner mask, the environment needs the proposed `a` and selected outer branch, and must evaluate the selected path up to the inner choice on temporary state. It must not change live state, including if preview fails. A failed prefix must be reported rather than producing an inner mask; the inactive inner choice in outer branch 1 needs no mask. The agent selects each enabled choice, and the final action is validated again during execution.
+To preview the inner mask, the environment needs the proposed `a` and selected outer branch, and must evaluate the selected path up to the inner choice on temporary state. It must not change live state, including if preview fails. A failed prefix must be reported rather than producing an inner mask; the inactive inner choice in outer branch 1 needs no mask. The agent selects each enabled choice, and the final action is validated again during execution.
 
-The nested action shape and preview API remain design work. The current guarded implementation rejects this example; `agent` mode still represents complete flattened paths rather than nested selectors.
+The initial nested action is a fixed `Dict`, for example `{'branch': 0, 'values': {'a': ...}, 'branch_0': {'branch': 1}}`. `branch` selects the outer alternative, and `branch_0.branch` selects the inner alternative under outer branch 0. The `branch_0` field is also required when outer branch 1 is selected; its selector must be in range but is ignored during execution.
+
+`action_masks(values)` previews the outer choice. `action_masks(values, branch_path=(0,))` previews the inner choice under outer branch 0. A disabled outer selection, a path without an inner choice, invalid values, or a failing prefix is reported as an error. The initial implementation is limited to one inner choice at the end of an outer alternative, with agent-provided values assigned before the outer choice.
+
+Nested repair is deferred: configuring `invalid_action_mode='repair'` for a nested guarded controller is an error. Existing simple guarded repair remains unchanged. See [Future Implementation](./future-implementation.md). The prototype agent adapter and PPO agent do not yet support nested actions. `agent` mode still represents complete flattened paths.
 
 ## Example
 

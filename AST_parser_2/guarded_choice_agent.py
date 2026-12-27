@@ -19,6 +19,8 @@ class GuardedChoiceAgentAdapter:
         self.use_action_mask = use_action_mask
 
     def act(self, observation, env):
+        if set(env.action_space.spaces) != {'branch', 'values'}:
+            raise ValueError("This agent adapter does not support nested guarded action spaces.")
         values = self._validated_values(self.value_policy(observation), env)
         mask = env.action_masks(values) if self.use_action_mask else None
         self._validate_mask(mask, env)

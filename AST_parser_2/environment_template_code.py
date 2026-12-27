@@ -442,14 +442,52 @@ class KeYmaeraGymEnv(gym.Env):
         )
 
     def _setup_simple_guarded_action_space(self):
-        self.guarded_prefix, self.guarded_alternatives = self._extract_simple_guarded_program()
+        (self.guarded_prefix, self.guarded_alternatives,
+         self.guarded_nested_alternatives) = self._extract_simple_guarded_program()
+        if self.guarded_nested_alternatives and self.config.get('invalid_action_mode', 'penalize') == 'repair':
+            raise ValueError("invalid_action_mode='repair' is not supported for nested guarded choices.")
         value_spaces = self._build_simple_guarded_value_spaces()
-        self.action_space_type = 'guarded'
+        self.action_space_type = 'guarded_nested' if self.guarded_nested_alternatives else 'guarded'
         self.action_space = spaces.Dict({
             'branch': spaces.Discrete(len(self.guarded_alternatives)),
             'values': spaces.Dict(value_spaces),
+            **{
+                f'branch_{{index}}': spaces.Dict({'branch': spaces.Discrete(len(alternatives))})
+                for index, alternatives in self.guarded_nested_alternatives.items()
+            },
         })
         self.action_variable_names = list(value_spaces)
+
+    def _guarded_choice_branches(self, choice):
+        branches = []
+        while isinstance(choice, Choice):
+            branches.append(choice.left)
+            choice = choice.right
+        branches.append(choice)
+        return branches
+
+    @staticmethod
+    def _unwrap_hp_blocks(program):
+        while isinstance(program, HPBlock):
+            program = program.program
+        return program
+
+    def _guarded_alternative_parts(self, branch):
+        branch = self._unwrap_hp_blocks(branch)
+        programs = branch.programs if isinstance(branch, Sequence) else [branch]
+        if not programs:
+            return [], None
+        last_program = self._unwrap_hp_blocks(programs[-1])
+        if not isinstance(last_program, Choice):
+            return self._simple_guarded_commands(branch), None
+        commands_before_choice = []
+        for program in programs[:-1]:
+            commands_before_choice.extend(self._simple_guarded_commands(program))
+        nested_alternatives = [
+            self._simple_guarded_commands(child)
+            for child in self._guarded_choice_branches(last_program)
+        ]
+        return commands_before_choice, nested_alternatives
 
     def _extract_simple_guarded_program(self):
         \"\"\"Return setup commands and alternatives from a final choice.
@@ -457,30 +495,27 @@ class KeYmaeraGymEnv(gym.Env):
         The choice must be last, and agent-provided values must be assigned
         before it. This prepares the commands without executing them.
         \"\"\"
-        program = self.control_flow_program_ast
-        while isinstance(program, HPBlock):
-            program = program.program
+        program = self._unwrap_hp_blocks(self.control_flow_program_ast)
         programs = program.programs if isinstance(program, Sequence) else [program]
-        choice = programs[-1]
-        while isinstance(choice, HPBlock):
-            choice = choice.program
+        choice = self._unwrap_hp_blocks(programs[-1])
         if not isinstance(choice, Choice):
             raise ValueError("Guarded mode currently requires a final choice.")
         prefix = []
         for program in programs[:-1]:
             prefix.extend(self._simple_guarded_commands(program))
-        branches = []
-        while isinstance(choice, Choice):
-            branches.append(choice.left)
-            choice = choice.right
-        branches.append(choice)
-        alternatives = [self._simple_guarded_commands(branch) for branch in branches]
+        alternatives, nested = [], {}
+        for index, branch in enumerate(self._guarded_choice_branches(choice)):
+            commands, children = self._guarded_alternative_parts(branch)
+            alternatives.append(commands)
+            if children is not None:
+                nested[index] = children
         if any(
             isinstance(command, NondetAssignment)
-            for commands in alternatives for command in commands
+            for commands in alternatives + [child for children in nested.values() for child in children]
+            for command in commands
         ):
             raise ValueError("Guarded mode currently requires agent values before the choice.")
-        return prefix, alternatives
+        return prefix, alternatives, nested
 
     def _build_simple_guarded_value_spaces(self):
         action_bounds = self.config.get('action_space_bounds', {})
@@ -488,7 +523,7 @@ class KeYmaeraGymEnv(gym.Env):
         bounds = branch_bounds.get('branch_0', {})
         if branch_bounds and any(
             branch_bounds.get(f'branch_{{index}}') != bounds
-            for index in range(len(self.guarded_alternatives))
+            for index in range(len(self.control_choice_paths))
         ):
             raise ValueError("Guarded choice branches have inconsistent value bounds.")
         value_spaces = {}
@@ -1270,14 +1305,19 @@ class KeYmaeraGymEnv(gym.Env):
         self._debug_print(f"DEBUG: _run_continuous_dynamics returning False (solver success, no domain violation).")
         return False
 
-    def action_masks(self, values=None):
+    def action_masks(self, values=None, branch_path=()):
         \"\"\"Return enabled choices; guarded choices require proposed continuous values.\"\"\"
-        if self.action_space_type == 'guarded':
-            return self._simple_guarded_action_mask(values)
+        if self.action_space_type in ('guarded', 'guarded_nested'):
+            return self._simple_guarded_action_mask(values, branch_path)
+        if branch_path != ():
+            raise ValueError("Branch paths are supported only for guarded action masks.")
         if values is not None:
             raise ValueError("Proposed values are supported only for guarded action masks.")
         if self.action_space_type != 'discrete' or not self.control_flow_program_ast:
             return np.ones(getattr(self.action_space, 'n', 1), dtype=bool)
+        return self._discrete_action_mask()
+
+    def _discrete_action_mask(self):
         saved_state = dict(self.current_state)
         mask = np.zeros(len(self.control_choice_paths), dtype=bool)
         try:
@@ -1294,7 +1334,32 @@ class KeYmaeraGymEnv(gym.Env):
             mask[:] = True
         return mask
 
-    def _simple_guarded_action_mask(self, values):
+    def _guarded_preview_parent(self, branch_path):
+        if not isinstance(branch_path, (tuple, list)) or len(branch_path) > 1:
+            raise ValueError("Guarded mask branch_path must contain at most one branch index.")
+        if not branch_path:
+            return None
+        branch = branch_path[0]
+        if isinstance(branch, (bool, np.bool_)) or not isinstance(branch, (int, np.integer)):
+            raise ValueError("Guarded mask branch_path must contain an integer branch index.")
+        if not 0 <= branch < len(self.guarded_alternatives):
+            raise ValueError("Guarded mask branch_path contains an out-of-range branch index.")
+        if branch not in self.guarded_nested_alternatives:
+            raise ValueError("The selected outer branch has no nested choice.")
+        return int(branch)
+
+    def _guarded_preview_alternatives(self, parent):
+        if parent is None:
+            return self.guarded_alternatives
+        commands = self.guarded_alternatives[parent]
+        if self._simple_guarded_guard_status(commands)["terminated"]:
+            raise ValueError("Cannot calculate nested action mask: outer branch is disabled.")
+        status = self._execute_guarded_branch_body(commands)
+        if status["terminated"]:
+            raise ValueError(f"Cannot calculate nested action mask: prefix failed ({{status['info']}}).")
+        return self.guarded_nested_alternatives[parent]
+
+    def _validate_guarded_mask_values(self, values):
         value_space = self.action_space.spaces['values']
         if not isinstance(values, dict) or set(values) != set(value_space.spaces):
             raise ValueError("Guarded action masks require exactly the continuous-value keys.")
@@ -1304,24 +1369,31 @@ class KeYmaeraGymEnv(gym.Env):
         ) or not value_space.contains(values):
             raise ValueError("Guarded action mask values must be valid scalars within the action space.")
 
+    def _calculate_guarded_mask(self, parent):
+        for command in self.guarded_prefix:
+            status = self._execute_controller_node(command)
+            if status["terminated"]:
+                raise ValueError(
+                    f"Cannot calculate guarded action mask: prefix failed ({{status['info']}})."
+                )
+        alternatives = self._guarded_preview_alternatives(parent)
+        prefix_state = dict(self.current_state)
+        mask = np.zeros(len(alternatives), dtype=bool)
+        for index, commands in enumerate(alternatives):
+            self.current_state.clear()
+            self.current_state.update(prefix_state)
+            mask[index] = not self._simple_guarded_guard_status(commands)["terminated"]
+        return mask
+
+    def _simple_guarded_action_mask(self, values, branch_path=()):
+        parent = self._guarded_preview_parent(branch_path)
+        self._validate_guarded_mask_values(values)
         saved_state = dict(self.current_state)
         had_handler = hasattr(self, '_nondeterministic_assignment_handler')
         previous_handler = getattr(self, '_nondeterministic_assignment_handler', None)
         self._nondeterministic_assignment_handler = lambda name: values[name]
         try:
-            for command in self.guarded_prefix:
-                status = self._execute_controller_node(command)
-                if status["terminated"]:
-                    raise ValueError(
-                        f"Cannot calculate guarded action mask: prefix failed ({{status['info']}})."
-                    )
-            prefix_state = dict(self.current_state)
-            mask = np.zeros(len(self.guarded_alternatives), dtype=bool)
-            for index, commands in enumerate(self.guarded_alternatives):
-                self.current_state.clear()
-                self.current_state.update(prefix_state)
-                mask[index] = not self._simple_guarded_guard_status(commands)["terminated"]
-            return mask
+            return self._calculate_guarded_mask(parent)
         finally:
             self.current_state.clear()
             self.current_state.update(saved_state)
@@ -1403,6 +1475,19 @@ class KeYmaeraGymEnv(gym.Env):
             return self._execute_controller_test(commands[0])
         return {{"terminated": False, "reward_delta": 0.0, "info": ""}}
 
+    def _execute_guarded_branch_body(self, commands):
+        status = {"terminated": False, "reward_delta": 0.0, "info": ""}
+        start = 1 if commands and isinstance(commands[0], Test) else 0
+        for command in commands[start:]:
+            status = self._execute_controller_node(command)
+            if status["terminated"]:
+                status["failure_stage"] = (
+                    "later_test" if status["info"] == "test_condition_failed"
+                    else "later_control"
+                )
+                break
+        return status
+
     def _execute_simple_guarded_control(self, branch, invalid_mode):
         for command in self.guarded_prefix:
             status = self._execute_controller_node(command)
@@ -1427,20 +1512,22 @@ class KeYmaeraGymEnv(gym.Env):
                     "info": "no_enabled_control_choice", "failure_stage": "disabled_guard",
                 }
 
-        status = {"terminated": False, "reward_delta": 0.0, "info": ""}
-        commands = self.guarded_alternatives[branch]
-        start = 1 if commands and isinstance(commands[0], Test) else 0
-        for command in commands[start:]:
-            status = self._execute_controller_node(command)
-            if status["terminated"]:
-                status["failure_stage"] = (
-                    "later_test" if status["info"] == "test_condition_failed"
-                    else "later_control"
-                )
-                break
+        status = self._execute_guarded_branch_body(self.guarded_alternatives[branch])
         status["control_action"] = branch
         status["action_repaired"] = repaired
         return status
+
+    def _execute_nested_guarded_control(self, branch, action):
+        status = self._execute_simple_guarded_control(branch, 'penalize')
+        if status["terminated"] or branch not in self.guarded_nested_alternatives:
+            return status
+        inner = action[f'branch_{{branch}}']['branch']
+        commands = self.guarded_nested_alternatives[branch][inner]
+        status = self._simple_guarded_guard_status(commands)
+        if status["terminated"]:
+            status["failure_stage"] = "disabled_guard"
+            return status
+        return self._execute_guarded_branch_body(commands)
 
     def _execute_controller_test(self, program):
         test_handler = getattr(self, '_controller_test_handler', None)
@@ -1610,121 +1697,127 @@ class KeYmaeraGymEnv(gym.Env):
         self._debug_print(f"DEBUG: step method: final terminated status = {{terminated}}")
         return reward, terminated, termination_reason
 
-    def step(self, action):
-        if self.simulation_mode:
-            return self._step_modal_simulation(action)
+    def _validate_nested_guarded_selector(self, selector):
+        if not isinstance(selector, dict) or set(selector) != {'branch'}:
+            raise ValueError("Nested guarded selector must contain exactly the branch key.")
+        branch = selector['branch']
+        if isinstance(branch, (bool, np.bool_)) or not isinstance(branch, (int, np.integer)):
+            raise ValueError("Nested guarded branch selector must be an integer.")
 
-        reward = 0.0
-        control_action = None
-        attempted_action = None
-        action_repaired = False
+    def _validate_controller_action_values(self, values, branch_space):
+        if not isinstance(values, dict) or set(values) != set(branch_space.spaces):
+            raise ValueError(
+                "Dict controller action has missing or unexpected continuous-value keys."
+            )
+        for value in values.values():
+            if np.asarray(value).shape != () or isinstance(value, (bool, np.bool_)):
+                raise ValueError("Dict controller continuous action values must be scalars.")
 
-        if self.control_flow_program_ast:
-            if self.action_space_type in ('dict', 'guarded'):
-                if not isinstance(action, dict) or set(action) != set(self.action_space.spaces):
-                    raise ValueError(
-                        "Dict controller action must contain exactly the generated action-space keys."
-                    )
-                branch = action.get('branch')
-                if isinstance(branch, (bool, np.bool_)) or not isinstance(
-                    branch, (int, np.integer)
-                ):
-                    raise ValueError("Dict controller branch selector must be an integer.")
-                for branch_name, branch_space in self.action_space.spaces.items():
-                    if branch_name == 'branch':
-                        continue
-                    values = action[branch_name]
-                    if not isinstance(values, dict) or set(values) != set(branch_space.spaces):
-                        raise ValueError(
-                            "Dict controller action has missing or unexpected continuous-value keys."
-                        )
-                    for value in values.values():
-                        if np.asarray(value).shape != () or isinstance(value, (bool, np.bool_)):
-                            raise ValueError(
-                                "Dict controller continuous action values must be scalars."
-                            )
-                if not self.action_space.contains(action):
-                    status = {
-                        "terminated": True,
-                        "reward_delta": 0.0,
-                        "info": "action_value_outside_space",
-                    }
-                    return self._control_flow_failure_step(
-                        status,
-                        float(self.config.get('invalid_action_penalty', -100.0)),
-                        branch,
-                        action,
-                        False,
-                    )
-
-            if self.action_space_type == 'guarded':
-                invalid_mode = self.config.get('invalid_action_mode', 'penalize')
-                if invalid_mode not in ('penalize', 'repair'):
-                    raise ValueError(
-                        f"Unsupported invalid_action_mode for guarded actions: {{invalid_mode}}"
-                    )
-                control_action = int(branch)
+    def _validate_dict_controller_action(self, action):
+        if not isinstance(action, dict) or set(action) != set(self.action_space.spaces):
+            raise ValueError("Dict controller action must contain exactly the generated action-space keys.")
+        branch = action.get('branch')
+        if isinstance(branch, (bool, np.bool_)) or not isinstance(branch, (int, np.integer)):
+            raise ValueError("Dict controller branch selector must be an integer.")
+        for branch_name, branch_space in self.action_space.spaces.items():
+            if branch_name == 'branch':
+                continue
+            values = action[branch_name]
+            if self.action_space_type == 'guarded_nested' and branch_name != 'values':
+                self._validate_nested_guarded_selector(values)
             else:
-                action, control_action, attempted_action, action_repaired, repair_penalty = (
-                    self._prepare_controller_action(action)
-                )
-                reward += repair_penalty
-            # 'mask' relies on a mask-aware algorithm; an illegal action that still arrives is penalized.
-            state_before_control = dict(self.current_state)
-            had_nondeterministic_handler = hasattr(
-                self, '_nondeterministic_assignment_handler'
-            )
-            previous_nondeterministic_handler = getattr(
-                self, '_nondeterministic_assignment_handler', None
-            )
-            if self.action_space_type in ('dict', 'guarded'):
-                continuous_values = (
-                    action['values'] if self.action_space_type == 'guarded'
-                    else action.get(f'branch_{{control_action}}', {})
-                )
-                self._nondeterministic_assignment_handler = (
-                    lambda var_name: continuous_values[var_name]
-                )
-            control_completed = False
-            try:
-                if self.action_space_type == 'guarded':
-                    status = self._execute_simple_guarded_control(control_action, invalid_mode)
-                    control_action = status.get("control_action", control_action)
-                    action_repaired = status.get("action_repaired", False)
-                    if action_repaired:
-                        attempted_action = action
-                        reward += self.config.get('repair_penalty', 0.0)
-                else:
-                    status = self._execute_control_flow(control_action)
-                control_completed = True
-            finally:
-                if self.action_space_type == 'guarded' and not control_completed:
-                    self.current_state.clear()
-                    self.current_state.update(state_before_control)
-                if self.action_space_type in ('dict', 'guarded'):
-                    if had_nondeterministic_handler:
-                        self._nondeterministic_assignment_handler = previous_nondeterministic_handler
-                    else:
-                        del self._nondeterministic_assignment_handler
-            reward += status["reward_delta"]
-            if status["terminated"]:
-                self.current_state.clear()
-                self.current_state.update(state_before_control)
-                invalid_action_reward = float(
-                    self.config.get('invalid_action_penalty', -100.0)
-                )
-                if self.action_space_type in ('dict', 'guarded'):
-                    attempted_action = action
-                return self._control_flow_failure_step(
-                    status,
-                    invalid_action_reward,
-                    control_action,
-                    attempted_action,
-                    action_repaired,
-                )
-        elif self.action_space_type != 'continuous':
-            self._debug_print(f"WARNING: Discrete action received but no controlFunc to interpret it. Action: {{action}}")
+                self._validate_controller_action_values(values, branch_space)
+        return branch
 
+    def _guarded_invalid_action_mode(self):
+        invalid_mode = self.config.get('invalid_action_mode', 'penalize')
+        if invalid_mode not in ('penalize', 'repair'):
+            raise ValueError(f"Unsupported invalid_action_mode for guarded actions: {{invalid_mode}}")
+        if self.action_space_type == 'guarded_nested' and invalid_mode == 'repair':
+            raise ValueError("invalid_action_mode='repair' is not supported for nested guarded choices.")
+        return invalid_mode
+
+    def _execute_prepared_step_control(self, action, control_action, attempted_action,
+                                       action_repaired, reward, invalid_mode):
+        if self.action_space_type not in ('guarded', 'guarded_nested'):
+            status = self._execute_control_flow(control_action)
+            return status, control_action, attempted_action, action_repaired, reward
+        status = (
+            self._execute_nested_guarded_control(control_action, action)
+            if self.action_space_type == 'guarded_nested'
+            else self._execute_simple_guarded_control(control_action, invalid_mode)
+        )
+        control_action = status.get("control_action", control_action)
+        action_repaired = status.get("action_repaired", False)
+        if action_repaired:
+            attempted_action = action
+            reward += self.config.get('repair_penalty', 0.0)
+        return status, control_action, attempted_action, action_repaired, reward
+
+    def _execute_step_control(self, action, control_action, attempted_action,
+                              action_repaired, reward, invalid_mode, saved_state):
+        had_handler = hasattr(self, '_nondeterministic_assignment_handler')
+        previous_handler = getattr(self, '_nondeterministic_assignment_handler', None)
+        if self.action_space_type in ('dict', 'guarded', 'guarded_nested'):
+            values = (
+                action['values'] if self.action_space_type in ('guarded', 'guarded_nested')
+                else action.get(f'branch_{{control_action}}', {})
+            )
+            self._nondeterministic_assignment_handler = lambda name: values[name]
+        completed = False
+        try:
+            result = self._execute_prepared_step_control(
+                action, control_action, attempted_action, action_repaired, reward, invalid_mode
+            )
+            completed = True
+            return result
+        finally:
+            if self.action_space_type in ('guarded', 'guarded_nested') and not completed:
+                self.current_state.clear()
+                self.current_state.update(saved_state)
+            if self.action_space_type in ('dict', 'guarded', 'guarded_nested'):
+                if had_handler:
+                    self._nondeterministic_assignment_handler = previous_handler
+                else:
+                    del self._nondeterministic_assignment_handler
+
+    def _step_controller(self, action):
+        reward, control_action, attempted_action, action_repaired = 0.0, None, None, False
+        invalid_mode = None
+        if self.action_space_type in ('dict', 'guarded', 'guarded_nested'):
+            branch = self._validate_dict_controller_action(action)
+            if not self.action_space.contains(action):
+                status = {"terminated": True, "reward_delta": 0.0, "info": "action_value_outside_space"}
+                penalty = float(self.config.get('invalid_action_penalty', -100.0))
+                failure = self._control_flow_failure_step(status, penalty, branch, action, False)
+                return action, reward, control_action, attempted_action, action_repaired, failure
+        if self.action_space_type in ('guarded', 'guarded_nested'):
+            invalid_mode = self._guarded_invalid_action_mode()
+            control_action = int(branch)
+        else:
+            action, control_action, attempted_action, action_repaired, penalty = (
+                self._prepare_controller_action(action)
+            )
+            reward += penalty
+        state_before_control = dict(self.current_state)
+        status, control_action, attempted_action, action_repaired, reward = self._execute_step_control(
+            action, control_action, attempted_action, action_repaired, reward, invalid_mode,
+            state_before_control
+        )
+        reward += status["reward_delta"]
+        failure = None
+        if status["terminated"]:
+            self.current_state.clear()
+            self.current_state.update(state_before_control)
+            penalty = float(self.config.get('invalid_action_penalty', -100.0))
+            if self.action_space_type in ('dict', 'guarded', 'guarded_nested'):
+                attempted_action = action
+            failure = self._control_flow_failure_step(
+                status, penalty, control_action, attempted_action, action_repaired
+            )
+        return action, reward, control_action, attempted_action, action_repaired, failure
+
+    def _complete_step(self, action, reward, control_action, attempted_action, action_repaired):
         solver_failed = self._run_continuous_dynamics(action if self.action_space_type == 'continuous' else [])
         self._debug_print(f"DEBUG: step method: solver_failed = {{solver_failed}}")
         reward, terminated, termination_reason = self._evaluate_step_outcome(solver_failed, reward)
@@ -1754,6 +1847,21 @@ class KeYmaeraGymEnv(gym.Env):
         info["termination_reason"] = termination_reason
         info["ode_failure_reason"] = self.last_dynamics_failure_reason
         return observation, reward, terminated, truncated, info
+
+    def step(self, action):
+        if self.simulation_mode:
+            return self._step_modal_simulation(action)
+
+        reward, control_action, attempted_action, action_repaired = 0.0, None, None, False
+        if self.control_flow_program_ast:
+            action, reward, control_action, attempted_action, action_repaired, failure = (
+                self._step_controller(action)
+            )
+            if failure is not None:
+                return failure
+        elif self.action_space_type != 'continuous':
+            self._debug_print(f"WARNING: Discrete action received but no controlFunc to interpret it. Action: {{action}}")
+        return self._complete_step(action, reward, control_action, attempted_action, action_repaired)
 
     def _generate_valid_initial_state(self, max_attempts=None):
         # Generates a single initial state that satisfies the initial_condition.

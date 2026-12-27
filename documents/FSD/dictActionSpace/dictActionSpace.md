@@ -55,7 +55,7 @@ The detailed requirements are in:
 - Converting arbitrary complex predicates into `Box` bounds. Complex guards remain available for runtime validation; broader constraint-to-bound conversion is future work.
 - Directly masking continuous action values. The planned mask identifies enabled discrete branches for proposed continuous values; it does not guarantee those values satisfy later safety tests.
 
-A mask preview and prototype mask-aware agents are implemented for simple guarded controllers with two or more branches, with or without leading tests. General mask-aware integration and the planned default setting are not implemented yet. Final actions still use the termination, penalty, or configured repair behavior in [Invalid Action Handling](./invalid-action-handling.md).
+A mask preview and prototype mask-aware agents are implemented for simple guarded controllers with two or more branches, with or without leading tests. A limited two-level nested choice has a staged mask API, but the prototype agents do not yet support it. General mask-aware integration and the planned default setting are not implemented yet. Final actions still use the termination, penalty, or configured repair behavior in [Invalid Action Handling](./invalid-action-handling.md).
 
 ## 6. Verification Summary
 
@@ -63,5 +63,5 @@ Test discrete-only behavior for regressions, continuous bounds and metadata prec
 
 ## 7. Implementation Diary
 
-The specification describes the intended behavior. For a dated record of what has been implemented, verification results, and remaining gaps, see the [Dict Action Space implementation diary](../../note/12-17-2026/dict_action_space_implementation.md).
+The specification describes the intended behavior. For a dated record of what has been implemented, verification results, and remaining gaps, see the [Dict Action Space implementation diary](../../note/12-17-2026/dict_action_space_implementation.md). Deferred work is listed in [Future Implementation](./future-implementation.md).
 

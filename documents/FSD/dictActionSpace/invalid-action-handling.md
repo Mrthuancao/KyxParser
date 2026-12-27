@@ -25,6 +25,8 @@ For a selected guarded branch whose leading test fails:
 
 Repair applies only to a disabled branch selection. If no branch is enabled, a later safety test fails, or a value is outside its declared space, reject the action. Do not retry another branch after a later test fails. Structurally malformed actions remain validation errors.
 
+The current two-level nested guarded implementation does not support repair and rejects that configuration. Simple guarded choices retain their existing repair behavior; see [Future Implementation](./future-implementation.md).
+
 ## Gymnasium Step Result
 
 For a semantic control-flow failure that is not repaired:

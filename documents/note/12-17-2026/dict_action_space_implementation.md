@@ -176,3 +176,8 @@ The automatic branch selection described in this entry was superseded by the gua
 
 - Alternatives without a leading test are always enabled, wherever they appear, even if other guards pass. They do not act as an implicit `else`.
 - The mask does not execute unguarded branches. Selected or repaired branches execute from the first command, and any later failing tests still reject the action. Nested choices and branch-local nondeterministic assignments remain unsupported.
+
+## 2026-12-24 — Two-level guarded choices
+
+- Added fixed nested action selectors and staged mask previews for a final inner choice in an outer branch. Inner preview runs the selected outer prefix on temporary state and restores it on success or failure.
+- Nested guarded choices reject `invalid_action_mode='repair'`; existing simple-choice repair is unchanged. The prototype agent adapter rejects nested action spaces instead of producing an incomplete action. See the [future implementation list](../../FSD/dictActionSpace/future-implementation.md).
