@@ -799,11 +799,123 @@ class TestGuardedChoice(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'repair.*nested'):
             env.step(self._nested_choice_action(0, 0.75, 0))
 
-    def test_simple_adapter_rejects_nested_action_space(self):
+    def test_adapter_requires_nested_policy_for_nested_action_space(self):
         env = self._make_guarded_choice_env(self._NESTED_MODEL)
-        agent = GuardedChoiceAgentAdapter(lambda _: {'a': 0.75}, lambda _, values, mask: 0)
-        with self.assertRaisesRegex(ValueError, 'nested'):
+        for value, branch in ((0.75, 0), (-0.25, 1)):
+            with self.subTest(branch=branch):
+                agent = GuardedChoiceAgentAdapter(
+                    lambda _: {'a': value}, lambda _, values, mask: branch
+                )
+                with self.assertRaisesRegex(ValueError, 'nested branch policy'):
+                    agent.act(None, env)
+        agent = GuardedChoicePPOAgent(env, use_action_mask=True)
+        with self.assertRaisesRegex(ValueError, 'nested branch policy'):
+            agent.act(env._get_observation(), env)
+
+    def test_adapter_selects_nested_branches_and_fills_inactive_selector(self):
+        cases = ((0.75, 0, 0, 1.0), (0.25, 0, 1, 2.0), (-0.25, 1, 0, 3.0))
+        for value, outer, inner, expected_y in cases:
+            with self.subTest(value=value):
+                env = self._make_guarded_choice_env(self._NESTED_MODEL)
+                observation = object()
+                calls = []
+
+                def select_inner(obs, values, path, mask):
+                    calls.append((obs, float(values['a']), path, mask.tolist()))
+                    return int(np.flatnonzero(mask)[0])
+
+                agent = GuardedChoiceAgentAdapter(
+                    lambda _: {'a': value},
+                    lambda _, values, mask: int(np.flatnonzero(mask)[0]),
+                    nested_branch_policy=select_inner,
+                )
+                state = dict(env.current_state)
+                action = agent.act(observation, env)
+                self.assertEqual(env.current_state, state)
+                self.assertEqual((action['branch'], action['branch_0']['branch']), (outer, inner))
+                self.assertTrue(env.action_space.contains(action))
+                expected_calls = [(observation, value, (0,), [inner == 0, inner == 1])]
+                self.assertEqual(calls, expected_calls if outer == 0 else [])
+                _, _, terminated, _, _ = env.step(action)
+                self.assertFalse(terminated)
+                self.assertEqual(env.current_state['y'], expected_y)
+
+    def test_adapter_selects_nested_branch_on_either_outer_branch(self):
+        model = self._NESTED_MODEL.replace(
+            '?a < 0; x := -1; y := 3;',
+            '?a < 0; x := -1; { { ?x < 0; y := 3; } ++ '
+            '{ ?x >= 0; y := 4; } ++ { ?x < 0; y := 5; } }',
+        )
+        env = self._make_guarded_choice_env(model)
+        calls = []
+
+        def select_inner(_, values, path, mask):
+            calls.append((path, mask.tolist()))
+            return 2
+
+        agent = GuardedChoiceAgentAdapter(
+            lambda _: {'a': -0.25}, lambda _, values, mask: 1,
+            nested_branch_policy=select_inner,
+        )
+        action = agent.act(None, env)
+        self.assertEqual(calls, [((1,), [True, False, True])])
+        self.assertEqual(action['branch_0'], {'branch': 0})
+        self.assertEqual(action['branch_1'], {'branch': 2})
+        self.assertTrue(env.action_space.contains(action))
+        _, _, terminated, _, _ = env.step(action)
+        self.assertFalse(terminated)
+        self.assertEqual(env.current_state['y'], 5.0)
+
+    def test_adapter_rejects_invalid_inner_choices_and_empty_masks(self):
+        env = self._make_guarded_choice_env(self._NESTED_MODEL)
+        for selection, message in ((1, 'disabled'), (2, 'out-of-range'), (True, 'integer')):
+            with self.subTest(selection=selection):
+                agent = GuardedChoiceAgentAdapter(
+                    lambda _: {'a': 0.75}, lambda _, values, mask: 0,
+                    nested_branch_policy=lambda _, values, path, mask: selection,
+                )
+                with self.assertRaisesRegex(ValueError, message):
+                    agent.act(None, env)
+        model = self._NESTED_MODEL.replace('?x >= 0.5;', '?x > 1;')
+        model = model.replace('?x < 0.5;', '?x < 0;')
+        env = self._make_guarded_choice_env(model)
+        agent = GuardedChoiceAgentAdapter(
+            lambda _: {'a': 0.75}, lambda _, values, mask: 0,
+            nested_branch_policy=lambda _, values, path, mask: 0,
+        )
+        with self.assertRaisesRegex(ValueError, 'No guarded branch is enabled'):
             agent.act(None, env)
+
+    def test_adapter_without_masks_leaves_nested_validation_to_environment(self):
+        env = self._make_guarded_choice_env(self._NESTED_MODEL)
+        calls = []
+
+        def select_inner(_, values, path, mask):
+            calls.append((path, mask))
+            return 1
+
+        agent = GuardedChoiceAgentAdapter(
+            lambda _: {'a': 0.75}, lambda _, values, mask: 0,
+            use_action_mask=False, nested_branch_policy=select_inner,
+        )
+        with patch.object(env, 'action_masks', side_effect=AssertionError('unexpected mask')):
+            action = agent.act(None, env)
+        self.assertEqual(calls, [((0,), None)])
+        _, _, terminated, _, info = env.step(action)
+        self.assertTrue(terminated)
+        self.assertEqual(info['invalid_action_stage'], 'disabled_guard')
+
+    def test_adapter_surfaces_nested_preview_failure(self):
+        model = self._NESTED_MODEL.replace('x := a;', 'x := a; ?x < 0.5;')
+        env = self._make_guarded_choice_env(model)
+        state = dict(env.current_state)
+        agent = GuardedChoiceAgentAdapter(
+            lambda _: {'a': 0.75}, lambda _, values, mask: 0,
+            nested_branch_policy=lambda _, values, path, mask: 0,
+        )
+        with self.assertRaisesRegex(ValueError, 'prefix failed'):
+            agent.act(None, env)
+        self.assertEqual(env.current_state, state)
 
     def test_unguarded_branches_are_always_enabled_without_mutating_state(self):
         env = self._make_guarded_choice_env(self._UNGUARDED_MODEL)

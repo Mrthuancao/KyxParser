@@ -10,6 +10,6 @@ The initial nested implementation rejects `invalid_action_mode='repair'` with a 
 
 The first nested slice covers one inner choice at the end of an outer alternative, with agent-provided values assigned before the outer choice. Deeper nesting, subsequent commands after an inner choice, and branch-local nondeterministic assignments remain future work.
 
-## Nested-aware agents
+## Nested-aware PPO agent
 
-Extend the prototype agent adapter and PPO agent to request nested masks and provide the complete nested action. The existing prototypes reject nested action spaces when asked to act.
+Extend the PPO agent to request nested masks and provide the complete nested action. The prototype adapter supports this action shape with a separate nested branch policy; the PPO agent still rejects it.
