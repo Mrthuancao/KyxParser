@@ -13,7 +13,9 @@ from guarded_choice_agent import GuardedChoiceAgentAdapter
 from guarded_choice_ppo import (
     GuardedChoicePPOAgent,
     collect_rollout,
+    collect_transition,
     compute_advantages,
+    evaluate_actions,
     ppo_update,
     summarize_actions,
     train_guarded_choice_ppo,
@@ -808,9 +810,6 @@ class TestGuardedChoice(unittest.TestCase):
                 )
                 with self.assertRaisesRegex(ValueError, 'nested branch policy'):
                     agent.act(None, env)
-        agent = GuardedChoicePPOAgent(env, use_action_mask=True)
-        with self.assertRaisesRegex(ValueError, 'nested branch policy'):
-            agent.act(env._get_observation(), env)
 
     def test_adapter_selects_nested_branches_and_fills_inactive_selector(self):
         cases = ((0.75, 0, 0, 1.0), (0.25, 0, 1, 2.0), (-0.25, 1, 0, 3.0))
@@ -916,6 +915,110 @@ class TestGuardedChoice(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'prefix failed'):
             agent.act(None, env)
         self.assertEqual(env.current_state, state)
+
+    def test_nested_ppo_samples_active_mask_and_records_joint_probability(self):
+        env = self._make_guarded_choice_env(self._NESTED_MODEL)
+        agent = GuardedChoicePPOAgent(env, use_action_mask=True)
+        self.assertEqual(agent.policy.nested_branch_counts, {0: 2})
+        for value, outer, inner, expected_y in ((0.75, 0, 0, 1.0), (0.25, 0, 1, 2.0),
+                                                 (-0.25, 1, None, 3.0)):
+            with self.subTest(value=value):
+                env.current_state.update({'a': 0.0, 'x': 0.0, 'y': 0.0})
+                with patch('guarded_choice_ppo.Beta.sample', return_value=torch.tensor([[(value + 1) / 2]])):
+                    transition, _ = self._collect_nested_transition(env, agent)
+                self.assertEqual((transition.branch, transition.nested_branch), (outer, inner))
+                if inner is None:
+                    self.assertIsNone(transition.nested_mask)
+                else:
+                    self.assertTrue(transition.nested_mask[inner])
+                self.assertFalse(transition.rejected)
+                self.assertEqual(env.current_state['y'], expected_y)
+                self.assertAlmostEqual(transition.log_probability, self._nested_ppo_log_probability(
+                    agent, transition
+                ), places=5)
+
+    @staticmethod
+    def _collect_nested_transition(env, agent):
+        return collect_transition(env, agent, env._get_observation(), 0, 1)
+
+    @staticmethod
+    def _nested_ppo_log_probability(agent, transition):
+        observations = torch.as_tensor(transition.observation).reshape(1, -1)
+        unit_values = torch.tensor([[transition.unit_value]])
+        branches = torch.tensor([transition.branch])
+        masks = torch.as_tensor(transition.mask).reshape(1, -1)
+        nested_branches = torch.tensor([
+            transition.nested_branch if transition.nested_branch is not None else -1
+        ])
+        probabilities, _, _ = evaluate_actions(
+            agent.policy, observations, unit_values, branches, masks, np.log(agent.scale),
+            nested_branches, [transition.nested_mask],
+        )
+        return probabilities.item()
+
+    def test_nested_ppo_trains_active_heads_with_different_branch_counts(self):
+        model = self._NESTED_MODEL.replace('?x >= 0.5;', '?x >= 0;')
+        model = model.replace('?x < 0.5;', '?x >= 0;')
+        model = model.replace('?a < 0;', '?a <= 0;')
+        model = model.replace('x := -1; y := 3;',
+                              'x := -1; { { y := 3; } ++ { y := 4; } ++ { y := 5; } }')
+        env = self._make_guarded_choice_env(model)
+        agent = GuardedChoicePPOAgent(env, use_action_mask=True)
+        transitions = self._collect_forced_nested_transitions(env, agent)
+        optimizer = torch.optim.Adam(agent.policy.parameters(), lr=3e-4)
+        initial = {name: param.detach().clone() for name, param in agent.policy.named_parameters()
+                   if 'nested_branch_heads' in name}
+        ppo_update(agent.policy, optimizer, transitions, epochs=1, batch_size=5, scale=agent.scale)
+        self.assertTrue(all(torch.isfinite(param).all() for param in agent.policy.parameters()))
+        self.assertEqual(agent.policy.nested_branch_counts, {0: 2, 1: 3})
+        for name, param in agent.policy.named_parameters():
+            if name in initial:
+                self.assertFalse(torch.equal(initial[name], param), name)
+
+    def _collect_forced_nested_transitions(self, env, agent):
+        transitions = []
+        for outer, branch_count in ((0, 2), (1, 3)):
+            for inner in range(branch_count):
+                with patch('guarded_choice_ppo.Beta.sample', return_value=torch.tensor([[0.5]])):
+                    with patch('guarded_choice_ppo.Categorical.sample',
+                               side_effect=[torch.tensor([outer]), torch.tensor([inner])]):
+                        transition, _ = self._collect_nested_transition(env, agent)
+                transitions.append(transition)
+        return transitions
+
+    def test_nested_ppo_without_masks_records_all_enabled_inner_options(self):
+        env = self._make_guarded_choice_env(self._NESTED_MODEL)
+        agent = GuardedChoicePPOAgent(env, use_action_mask=False)
+        with patch.object(env, 'action_masks', side_effect=AssertionError('unexpected mask')):
+            with patch('guarded_choice_ppo.Beta.sample', return_value=torch.tensor([[0.875]])):
+                with patch('guarded_choice_ppo.Categorical.sample',
+                           side_effect=[torch.tensor([0]), torch.tensor([1])]):
+                    transition, _ = self._collect_nested_transition(env, agent)
+        self.assertEqual(transition.branch, 0)
+        self.assertEqual(transition.nested_mask.tolist(), [True, True])
+        self.assertEqual(transition.nested_branch, 1)
+        self.assertTrue(transition.rejected)
+
+    def test_nested_ppo_ignores_inactive_inner_head_during_update(self):
+        env = self._make_guarded_choice_env(self._NESTED_MODEL)
+        agent = GuardedChoicePPOAgent(env, use_action_mask=True)
+        with patch('guarded_choice_ppo.Beta.sample', return_value=torch.tensor([[0.375]])):
+            transition, _ = self._collect_nested_transition(env, agent)
+        self.assertIsNone(transition.nested_branch)
+        optimizer = torch.optim.Adam(agent.policy.parameters(), lr=3e-4)
+        ppo_update(agent.policy, optimizer, [transition], epochs=1, batch_size=1, scale=agent.scale)
+        for param in agent.policy.nested_branch_heads.parameters():
+            self.assertIsNone(param.grad)
+
+    def test_nested_ppo_training_runs_end_to_end(self):
+        env = self._make_guarded_choice_env(self._NESTED_MODEL)
+        env.config['reward_function_body'] = 'y'
+        agent, stats = train_guarded_choice_ppo(
+            env, True, seed=3, updates=2, steps_per_update=4, horizon=1, epochs=1, batch_size=4
+        )
+        self.assertEqual([item['attempted_actions'] for item in stats], [4, 4])
+        self.assertTrue(all(item['rejected_actions'] == 0 for item in stats))
+        self.assertEqual(agent.policy.nested_branch_counts, {0: 2})
 
     def test_unguarded_branches_are_always_enabled_without_mutating_state(self):
         env = self._make_guarded_choice_env(self._UNGUARDED_MODEL)

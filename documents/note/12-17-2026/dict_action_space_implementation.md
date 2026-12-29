@@ -186,3 +186,8 @@ The automatic branch selection described in this entry was superseded by the gua
 
 - Extended the prototype adapter with a separate nested branch policy. It requests staged masks for active choices and supplies valid inactive selectors; masking can still be disabled.
 - The PPO agent remains limited to simple choices, and nested repair remains deferred.
+
+## 2026-12-28 — Nested-aware PPO prototype
+
+- Added learned inner branch heads for the supported two-level guarded shape. PPO samples only the active inner head, records its mask and branch, and includes its probability in training.
+- The comparison script still uses simple models. General nested controllers and nested repair remain future work.
