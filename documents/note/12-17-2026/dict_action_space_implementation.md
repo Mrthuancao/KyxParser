@@ -191,3 +191,13 @@ The automatic branch selection described in this entry was superseded by the gua
 
 - Added learned inner branch heads for the supported two-level guarded shape. PPO samples only the active inner head, records its mask and branch, and includes its probability in training.
 - The comparison script still uses simple models. General nested controllers and nested repair remain future work.
+
+## 2026-12-29 — Commands after nested choices
+
+- Guarded mode now supports assignments and tests after a single inner choice. The mask stops at the inner choice; the selected action runs the suffix and restores state if it fails.
+- Car1's guarded integration now reaches the next blocker: agent-provided values are still assigned inside outer branches.
+
+## 2026-12-29 — Branch-local guarded values
+
+- Guarded actions can supply branch-local continuous values under `branch_i.values`; inactive payloads are validated but not applied. Inner masks accept shared and selected-branch values.
+- The Car1 guarded safe-curve integration passes, including inner masks and later safety rejection. PPO still only supports one shared scalar value.

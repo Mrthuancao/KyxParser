@@ -25,18 +25,21 @@ class GuardedChoiceAgentAdapter:
         nested_fields = self._nested_fields(env)
         if nested_fields and self.nested_branch_policy is None:
             raise ValueError("A nested branch policy is required for nested guarded action spaces.")
-        values = self._validated_values(self.value_policy(observation), env)
+        values, branch_values = self._validated_action_values(self.value_policy(observation), env)
         mask = env.action_masks(values) if self.use_action_mask else None
         self._validate_mask(mask, env.action_space['branch'].n)
-        branch = self.branch_policy(observation, values, mask)
+        proposed = {**values, **{name: {'values': items} for name, items in branch_values.items()}}
+        branch = self.branch_policy(observation, proposed, mask)
         self._validate_branch(branch, mask, env.action_space['branch'].n)
         action: dict[str, Any] = {'branch': int(branch), 'values': values}
-        action.update({name: {'branch': 0} for name in nested_fields})
+        action.update({name: {'values': items} for name, items in branch_values.items()})
+        for name in nested_fields:
+            action.setdefault(name, {})['branch'] = 0
         selected_field = f'branch_{branch}'
         if selected_field in nested_fields:
-            action[selected_field] = {
-                'branch': self._select_nested_branch(observation, values, int(branch), env)
-            }
+            action[selected_field]['branch'] = self._select_nested_branch(
+                observation, values, branch_values.get(selected_field, {}), int(branch), env
+            )
         return action
 
     @staticmethod
@@ -44,18 +47,23 @@ class GuardedChoiceAgentAdapter:
         fields = set(env.action_space.spaces)
         if not {'branch', 'values'}.issubset(fields):
             raise ValueError("Unsupported guarded action space.")
-        nested_fields = [
+        branch_fields = {
             f'branch_{index}' for index in range(env.action_space['branch'].n)
             if f'branch_{index}' in fields
-        ]
-        if fields != {'branch', 'values', *nested_fields}:
+        }
+        if fields - {'branch', 'values'} != branch_fields:
             raise ValueError("Unsupported guarded action space.")
-        return nested_fields
+        return [
+            f'branch_{index}' for index in range(env.action_space['branch'].n)
+            if f'branch_{index}' in branch_fields
+            and 'branch' in env.action_space[f'branch_{index}'].spaces
+        ]
 
-    def _select_nested_branch(self, observation, values, parent, env):
+    def _select_nested_branch(self, observation, values, branch_values, parent, env):
         if self.nested_branch_policy is None:
             raise ValueError("A nested branch policy is required for nested guarded action spaces.")
         branch_path = (parent,)
+        values = {**values, **branch_values}
         mask = env.action_masks(values, branch_path=branch_path) if self.use_action_mask else None
         branch_count = env.action_space[f'branch_{parent}']['branch'].n
         self._validate_mask(mask, branch_count)
@@ -63,8 +71,25 @@ class GuardedChoiceAgentAdapter:
         self._validate_branch(branch, mask, branch_count)
         return int(branch)
 
-    def _validated_values(self, proposed_values, env):
-        value_space = env.action_space['values']
+    def _validated_action_values(self, proposed, env):
+        global_names = set(env.action_space['values'].spaces)
+        branch_fields = {
+            name: field for name, field in env.action_space.spaces.items()
+            if name.startswith('branch_') and 'values' in field.spaces
+        }
+        if not isinstance(proposed, dict) or set(proposed) != global_names | set(branch_fields):
+            raise ValueError("Value policy must return exactly the guarded action value keys.")
+        values = self._validated_values({name: proposed[name] for name in global_names}, env)
+        branch_values = {}
+        for name in branch_fields:
+            payload = proposed[name]
+            if not isinstance(payload, dict) or set(payload) != {'values'}:
+                raise ValueError("Guarded branch value policy must return exactly the values key.")
+            branch_values[name] = self._validated_values(payload['values'], env, name)
+        return values, branch_values
+
+    def _validated_values(self, proposed_values, env, branch=None):
+        value_space = env.action_space['values'] if branch is None else env.action_space[branch]['values']
         if not isinstance(proposed_values, dict) or set(proposed_values) != set(value_space.spaces):
             raise ValueError("Value policy must return exactly the guarded action value keys.")
         values = {}

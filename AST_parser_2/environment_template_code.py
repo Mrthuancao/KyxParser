@@ -443,20 +443,28 @@ class KeYmaeraGymEnv(gym.Env):
 
     def _setup_simple_guarded_action_space(self):
         (self.guarded_prefix, self.guarded_alternatives,
-         self.guarded_nested_alternatives) = self._extract_simple_guarded_program()
+         self.guarded_nested_alternatives, self.guarded_nested_suffixes) = self._extract_simple_guarded_program()
         if self.guarded_nested_alternatives and self.config.get('invalid_action_mode', 'penalize') == 'repair':
             raise ValueError("invalid_action_mode='repair' is not supported for nested guarded choices.")
-        value_spaces = self._build_simple_guarded_value_spaces()
+        self.guarded_global_values = self._guarded_value_names(self.guarded_prefix)
+        self.guarded_branch_values = self._guarded_branch_value_names()
+        value_spaces, branch_spaces = self._build_simple_guarded_value_spaces()
         self.action_space_type = 'guarded_nested' if self.guarded_nested_alternatives else 'guarded'
         self.action_space = spaces.Dict({
             'branch': spaces.Discrete(len(self.guarded_alternatives)),
             'values': spaces.Dict(value_spaces),
             **{
-                f'branch_{{index}}': spaces.Dict({'branch': spaces.Discrete(len(alternatives))})
-                for index, alternatives in self.guarded_nested_alternatives.items()
+                f'branch_{{index}}': spaces.Dict({
+                    **({'branch': spaces.Discrete(len(self.guarded_nested_alternatives[index]))}
+                       if index in self.guarded_nested_alternatives else {}),
+                    **({'values': spaces.Dict(branch_spaces[index])} if index in branch_spaces else {}),
+                })
+                for index in sorted(self.guarded_nested_alternatives.keys() | branch_spaces.keys())
             },
         })
-        self.action_variable_names = list(value_spaces)
+        self.action_variable_names = list(dict.fromkeys(
+            [*value_spaces, *(name for values in branch_spaces.values() for name in values)]
+        ))
 
     def _guarded_choice_branches(self, choice):
         branches = []
@@ -472,69 +480,105 @@ class KeYmaeraGymEnv(gym.Env):
             program = program.program
         return program
 
+    def _guarded_sequence_programs(self, program):
+        program = self._unwrap_hp_blocks(program)
+        if not isinstance(program, Sequence):
+            return [program]
+        programs = []
+        for child in program.programs:
+            programs.extend(self._guarded_sequence_programs(child))
+        return programs
+
     def _guarded_alternative_parts(self, branch):
-        branch = self._unwrap_hp_blocks(branch)
-        programs = branch.programs if isinstance(branch, Sequence) else [branch]
+        programs = self._guarded_sequence_programs(branch)
         if not programs:
-            return [], None
-        last_program = self._unwrap_hp_blocks(programs[-1])
-        if not isinstance(last_program, Choice):
-            return self._simple_guarded_commands(branch), None
-        commands_before_choice = []
-        for program in programs[:-1]:
-            commands_before_choice.extend(self._simple_guarded_commands(program))
+            return [], None, []
+        choices = [index for index, program in enumerate(programs)
+                   if isinstance(self._unwrap_hp_blocks(program), Choice)]
+        if len(choices) > 1:
+            raise ValueError("Guarded mode supports at most one nested choice per outer branch.")
+        if not choices:
+            return self._simple_guarded_commands(branch), None, []
+        index = choices[0]
+        before = self._simple_guarded_commands(Sequence(programs[:index]))
+        after = self._simple_guarded_commands(Sequence(programs[index + 1:]))
         nested_alternatives = [
             self._simple_guarded_commands(child)
-            for child in self._guarded_choice_branches(last_program)
+            for child in self._guarded_choice_branches(self._unwrap_hp_blocks(programs[index]))
         ]
-        return commands_before_choice, nested_alternatives
+        return before, nested_alternatives, after
 
     def _extract_simple_guarded_program(self):
-        \"\"\"Return setup commands and alternatives from a final choice.
+        \"\"\"Return setup commands and alternatives from a final outer choice.
 
-        The choice must be last, and agent-provided values must be assigned
-        before it. This prepares the commands without executing them.
+        Each alternative can contain one inner choice followed by commands.
         \"\"\"
         program = self._unwrap_hp_blocks(self.control_flow_program_ast)
         programs = program.programs if isinstance(program, Sequence) else [program]
         choice = self._unwrap_hp_blocks(programs[-1])
         if not isinstance(choice, Choice):
             raise ValueError("Guarded mode currently requires a final choice.")
+        self.guarded_outer_branches = self._guarded_choice_branches(choice)
         prefix = []
         for program in programs[:-1]:
             prefix.extend(self._simple_guarded_commands(program))
-        alternatives, nested = [], {}
-        for index, branch in enumerate(self._guarded_choice_branches(choice)):
-            commands, children = self._guarded_alternative_parts(branch)
+        alternatives, nested, suffixes = [], {}, {}
+        for index, branch in enumerate(self.guarded_outer_branches):
+            commands, children, suffix = self._guarded_alternative_parts(branch)
             alternatives.append(commands)
             if children is not None:
                 nested[index] = children
-        if any(
-            isinstance(command, NondetAssignment)
-            for commands in alternatives + [child for children in nested.values() for child in children]
-            for command in commands
-        ):
-            raise ValueError("Guarded mode currently requires agent values before the choice.")
-        return prefix, alternatives, nested
+                suffixes[index] = suffix
+        return prefix, alternatives, nested, suffixes
+
+    @staticmethod
+    def _guarded_value_names(commands):
+        return list(dict.fromkeys(command.var.name for command in commands
+                                  if isinstance(command, NondetAssignment)))
+
+    def _guarded_branch_value_names(self):
+        branch_values = {}
+        for index, commands in enumerate(self.guarded_alternatives):
+            commands = [*commands, *self.guarded_nested_suffixes.get(index, [])]
+            for child in self.guarded_nested_alternatives.get(index, []):
+                commands.extend(child)
+            names = self._guarded_value_names(commands)
+            if set(names) & set(self.guarded_global_values):
+                raise ValueError("Guarded mode currently requires agent values before the choice; duplicate branch assignments are unsupported.")
+            if names:
+                branch_values[index] = names
+        return branch_values
 
     def _build_simple_guarded_value_spaces(self):
         action_bounds = self.config.get('action_space_bounds', {})
         branch_bounds = action_bounds.get('branches', {})
-        bounds = branch_bounds.get('branch_0', {})
-        if branch_bounds and any(
-            branch_bounds.get(f'branch_{{index}}') != bounds
-            for index in range(len(self.control_choice_paths))
-        ):
-            raise ValueError("Guarded choice branches have inconsistent value bounds.")
-        value_spaces = {}
-        for name, limits in bounds.items():
-            value_spaces[name] = spaces.Box(
+        paths = [branch_bounds.get(f'branch_{{index}}', {}) for index in range(len(self.control_choice_paths))]
+        global_spaces = self._guarded_value_spaces(self.guarded_global_values, paths, require_all=bool(branch_bounds))
+        branch_spaces, offset = {}, 0
+        for index, branch in enumerate(self.guarded_outer_branches):
+            count = len(self._enumerate_control_choice_paths(branch))
+            if index in self.guarded_branch_values:
+                branch_spaces[index] = self._guarded_value_spaces(
+                    self.guarded_branch_values[index], paths[offset:offset + count]
+                )
+            offset += count
+        return global_spaces, branch_spaces
+
+    def _guarded_value_spaces(self, names, paths, require_all=False):
+        spaces_by_name = {}
+        for name in names:
+            bounds = [path[name] for path in paths if name in path]
+            if not bounds or (require_all and len(bounds) != len(paths)):
+                raise ValueError(f"Guarded choice branches have inconsistent value bounds for '{{name}}'.")
+            if any(candidate != bounds[0] for candidate in bounds):
+                raise ValueError("Guarded choice branches have inconsistent value bounds.")
+            limits = bounds[0]
+            spaces_by_name[name] = spaces.Box(
                 low=float(self._evaluate_expression(limits['min'], {})),
                 high=float(self._evaluate_expression(limits['max'], {})),
-                shape=(),
-                dtype=np.float32,
+                shape=(), dtype=np.float32,
             )
-        return value_spaces
+        return spaces_by_name
 
     def _setup_configured_action_space(self):
         self.action_space_type = self.config.get('action_space_type', 'continuous')
@@ -1359,8 +1403,13 @@ class KeYmaeraGymEnv(gym.Env):
             raise ValueError(f"Cannot calculate nested action mask: prefix failed ({{status['info']}}).")
         return self.guarded_nested_alternatives[parent]
 
-    def _validate_guarded_mask_values(self, values):
-        value_space = self.action_space.spaces['values']
+    def _validate_guarded_mask_values(self, values, parent):
+        value_spaces = dict(self.action_space['values'].spaces)
+        if parent is not None:
+            branch = self.action_space.spaces.get(f'branch_{{parent}}')
+            if branch is not None and 'values' in branch.spaces:
+                value_spaces.update(branch['values'].spaces)
+        value_space = spaces.Dict(value_spaces)
         if not isinstance(values, dict) or set(values) != set(value_space.spaces):
             raise ValueError("Guarded action masks require exactly the continuous-value keys.")
         if any(
@@ -1387,7 +1436,7 @@ class KeYmaeraGymEnv(gym.Env):
 
     def _simple_guarded_action_mask(self, values, branch_path=()):
         parent = self._guarded_preview_parent(branch_path)
-        self._validate_guarded_mask_values(values)
+        self._validate_guarded_mask_values(values, parent)
         saved_state = dict(self.current_state)
         had_handler = hasattr(self, '_nondeterministic_assignment_handler')
         previous_handler = getattr(self, '_nondeterministic_assignment_handler', None)
@@ -1476,9 +1525,12 @@ class KeYmaeraGymEnv(gym.Env):
         return {{"terminated": False, "reward_delta": 0.0, "info": ""}}
 
     def _execute_guarded_branch_body(self, commands):
-        status = {"terminated": False, "reward_delta": 0.0, "info": ""}
         start = 1 if commands and isinstance(commands[0], Test) else 0
-        for command in commands[start:]:
+        return self._execute_guarded_commands(commands[start:])
+
+    def _execute_guarded_commands(self, commands):
+        status = {"terminated": False, "reward_delta": 0.0, "info": ""}
+        for command in commands:
             status = self._execute_controller_node(command)
             if status["terminated"]:
                 status["failure_stage"] = (
@@ -1488,7 +1540,7 @@ class KeYmaeraGymEnv(gym.Env):
                 break
         return status
 
-    def _execute_simple_guarded_control(self, branch, invalid_mode):
+    def _execute_simple_guarded_control(self, branch, invalid_mode, action=None):
         for command in self.guarded_prefix:
             status = self._execute_controller_node(command)
             if status["terminated"]:
@@ -1505,6 +1557,9 @@ class KeYmaeraGymEnv(gym.Env):
                 if index != branch and not self._simple_guarded_guard_status(commands)["terminated"]:
                     branch = index
                     repaired = True
+                    if action is not None and branch in self.guarded_branch_values:
+                        values = self._guarded_action_values(action, branch)
+                        self._nondeterministic_assignment_handler = lambda name: values[name]
                     break
             else:
                 return {
@@ -1518,7 +1573,7 @@ class KeYmaeraGymEnv(gym.Env):
         return status
 
     def _execute_nested_guarded_control(self, branch, action):
-        status = self._execute_simple_guarded_control(branch, 'penalize')
+        status = self._execute_simple_guarded_control(branch, 'penalize', action)
         if status["terminated"] or branch not in self.guarded_nested_alternatives:
             return status
         inner = action[f'branch_{{branch}}']['branch']
@@ -1527,7 +1582,10 @@ class KeYmaeraGymEnv(gym.Env):
         if status["terminated"]:
             status["failure_stage"] = "disabled_guard"
             return status
-        return self._execute_guarded_branch_body(commands)
+        status = self._execute_guarded_branch_body(commands)
+        if not status["terminated"] and self.guarded_nested_suffixes.get(branch):
+            return self._execute_guarded_commands(self.guarded_nested_suffixes[branch])
+        return status
 
     def _execute_controller_test(self, program):
         test_handler = getattr(self, '_controller_test_handler', None)
@@ -1697,8 +1755,9 @@ class KeYmaeraGymEnv(gym.Env):
         self._debug_print(f"DEBUG: step method: final terminated status = {{terminated}}")
         return reward, terminated, termination_reason
 
-    def _validate_nested_guarded_selector(self, selector):
-        if not isinstance(selector, dict) or set(selector) != {'branch'}:
+    def _validate_nested_guarded_selector(self, selector, has_values=False):
+        keys = {'branch', 'values'} if has_values else {'branch'}
+        if not isinstance(selector, dict) or set(selector) != keys:
             raise ValueError("Nested guarded selector must contain exactly the branch key.")
         branch = selector['branch']
         if isinstance(branch, (bool, np.bool_)) or not isinstance(branch, (int, np.integer)):
@@ -1723,11 +1782,22 @@ class KeYmaeraGymEnv(gym.Env):
             if branch_name == 'branch':
                 continue
             values = action[branch_name]
-            if self.action_space_type == 'guarded_nested' and branch_name != 'values':
-                self._validate_nested_guarded_selector(values)
+            if self.action_space_type in ('guarded', 'guarded_nested') and branch_name != 'values':
+                if not isinstance(values, dict) or set(values) != set(branch_space.spaces):
+                    raise ValueError("Guarded branch payload must contain exactly its generated keys.")
+                if 'branch' in branch_space.spaces:
+                    self._validate_nested_guarded_selector(values, 'values' in branch_space.spaces)
+                if 'values' in branch_space.spaces:
+                    self._validate_controller_action_values(values['values'], branch_space['values'])
             else:
                 self._validate_controller_action_values(values, branch_space)
         return branch
+
+    def _guarded_action_values(self, action, branch):
+        values = dict(action['values'])
+        branch_action = action.get(f'branch_{{branch}}', {})
+        values.update(branch_action.get('values', {}))
+        return values
 
     def _guarded_invalid_action_mode(self):
         invalid_mode = self.config.get('invalid_action_mode', 'penalize')
@@ -1745,7 +1815,7 @@ class KeYmaeraGymEnv(gym.Env):
         status = (
             self._execute_nested_guarded_control(control_action, action)
             if self.action_space_type == 'guarded_nested'
-            else self._execute_simple_guarded_control(control_action, invalid_mode)
+            else self._execute_simple_guarded_control(control_action, invalid_mode, action)
         )
         control_action = status.get("control_action", control_action)
         action_repaired = status.get("action_repaired", False)
@@ -1760,7 +1830,8 @@ class KeYmaeraGymEnv(gym.Env):
         previous_handler = getattr(self, '_nondeterministic_assignment_handler', None)
         if self.action_space_type in ('dict', 'guarded', 'guarded_nested'):
             values = (
-                action['values'] if self.action_space_type in ('guarded', 'guarded_nested')
+                self._guarded_action_values(action, control_action)
+                if self.action_space_type in ('guarded', 'guarded_nested')
                 else action.get(f'branch_{{control_action}}', {})
             )
             self._nondeterministic_assignment_handler = lambda name: values[name]

@@ -455,7 +455,6 @@ class TestModelIntegration(unittest.TestCase):
         self.assertTrue(terminated)
         self.assertEqual(info['invalid_action_reason'], 'test_condition_failed')
 
-    @unittest.expectedFailure  # The stopped branch has a choice before later commands.
     def test_car1_guarded_safe_curve_exposes_and_validates_inner_choices(self):
         model = KeYmaeraParser(Path('test/input/main/car1.txt').read_text(encoding='utf-8')).parse()
         code = GymnasiumEnvironmentGenerator('Car1Guarded').generate_environment_code(model)
@@ -464,6 +463,7 @@ class TestModelIntegration(unittest.TestCase):
         env = namespace['KeYmaeraGymEnv'](config_override={'control_choice_mode': 'guarded'})
         self.addCleanup(env.close)
         env._run_continuous_dynamics = lambda _: False
+        env.last_dynamics_failure_reason = None
         env.config.update({'reward_function_body': '0.0', 'termination_condition_body': 'False'})
         self.assertEqual(env.action_space['branch'].n, 3)
         self.assertEqual(env.action_space['branch_2']['branch'].n, 2)

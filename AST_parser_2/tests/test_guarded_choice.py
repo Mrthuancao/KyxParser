@@ -784,14 +784,164 @@ class TestGuardedChoice(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'inconsistent value bounds'):
             self._make_guarded_choice_env(self._NESTED_MODEL, action_space_bounds=config)
 
-    def test_nested_choice_followed_by_commands_is_not_supported(self):
+    def test_nested_choice_executes_commands_after_selected_inner_branch(self):
         model = self._NESTED_MODEL.replace(
             '{ ?x < 0.5; y := 2; }\n                }',
-            '{ ?x < 0.5; y := 2; }\n                }; x := 0;',
+            '{ ?x < 0.5; y := 2; }\n                }; x := y;',
         )
-        self.assertNotEqual(model, self._NESTED_MODEL)
-        with self.assertRaisesRegex(ValueError, 'only assignments and tests'):
+        for value, inner, expected in ((0.75, 0, 1.0), (0.25, 1, 2.0), (-0.25, 0, -1.0)):
+            with self.subTest(value=value):
+                env = self._make_guarded_choice_env(model)
+                action = self._nested_choice_action(0 if value >= 0 else 1, value, inner)
+                _, _, terminated, _, _ = env.step(action)
+                self.assertFalse(terminated)
+                self.assertEqual(env.current_state['x'], expected)
+
+    def test_nested_mask_does_not_run_suffix_and_step_restores_failed_suffix(self):
+        model = self._NESTED_MODEL.replace(
+            '{ ?x < 0.5; y := 2; }\n                }',
+            '{ ?x < 0.5; y := 2; }\n                }; ?y = 99;',
+        )
+        env = self._make_guarded_choice_env(model)
+        state = dict(env.current_state)
+        action = self._nested_choice_action(0, 0.75, 0)
+        self.assertEqual(env.action_masks(action['values'], branch_path=(0,)).tolist(), [True, False])
+        self.assertEqual(env.current_state, state)
+        _, _, terminated, _, info = env.step(action)
+        self.assertTrue(terminated)
+        self.assertEqual(info['invalid_action_stage'], 'later_test')
+        self.assertEqual(env.current_state, state)
+        action['branch_0']['branch'] = 1
+        _, _, terminated, _, info = env.step(action)
+        self.assertTrue(terminated)
+        self.assertEqual(info['invalid_action_stage'], 'disabled_guard')
+        self.assertEqual(env.current_state, state)
+
+    def test_unguarded_inner_choice_can_have_following_commands(self):
+        model = self._NESTED_MODEL.replace('?x >= 0.5;', '').replace('?x < 0.5;', '')
+        model = model.replace('y := 2; }\n                }', 'y := 2; }\n                }; x := y;')
+        model = model.replace('x := y;', '{ x := y; }')
+        for inner in (0, 1):
+            with self.subTest(inner=inner):
+                env = self._make_guarded_choice_env(model)
+                action = self._nested_choice_action(0, 0.75, inner)
+                self.assertEqual(env.action_masks(action['values'], branch_path=(0,)).tolist(),
+                                 [True, True])
+                _, _, terminated, _, _ = env.step(action)
+                self.assertFalse(terminated)
+                self.assertEqual(env.current_state['x'], inner + 1)
+
+    def test_nested_suffix_rejects_branch_local_values_and_multiple_choices(self):
+        suffix = '{ ?x < 0.5; y := 2; }\n                }'
+        model = self._NESTED_MODEL.replace(suffix, suffix + '; a := *;')
+        with self.assertRaisesRegex(ValueError, 'agent values before the choice'):
             self._make_guarded_choice_env(model)
+        model = self._NESTED_MODEL.replace(suffix, suffix + '; { y := 3; ++ y := 4; }')
+        with self.assertRaisesRegex(ValueError, 'at most one nested choice'):
+            self._make_guarded_choice_env(model)
+
+    @staticmethod
+    def _branch_local_nested_model():
+        model = TestGuardedChoice._NESTED_MODEL.replace('a := *;', '')
+        model = model.replace('?a >= 0;', '?x >= 0; a := *;')
+        return model.replace('?a < 0;', '?x < 0;')
+
+    def test_branch_local_values_are_used_for_inner_masks_and_selected_execution(self):
+        env = self._make_guarded_choice_env(self._branch_local_nested_model())
+        self.assertEqual(set(env.action_space.spaces), {'branch', 'values', 'branch_0'})
+        self.assertEqual(set(env.action_space['branch_0']['values'].spaces), {'a'})
+        self.assertEqual(env.action_masks({}).tolist(), [True, False])
+        for value, inner in ((0.75, 0), (0.25, 1)):
+            with self.subTest(value=value):
+                action = env.action_space.sample()
+                action['branch'], action['branch_0']['branch'] = 0, inner
+                action['branch_0']['values']['a'] = np.asarray(value, dtype=np.float32)
+                state = dict(env.current_state)
+                mask = env.action_masks(action['branch_0']['values'], branch_path=(0,))
+                self.assertEqual(mask.tolist(), [inner == 0, inner == 1])
+                self.assertEqual(env.current_state, state)
+                _, _, terminated, _, _ = env.step(action)
+                self.assertFalse(terminated)
+                self.assertEqual((env.current_state['a'], env.current_state['y']), (value, inner + 1))
+                env.current_state.update(state)
+
+    def test_inactive_branch_values_are_validated_but_never_applied(self):
+        env = self._make_guarded_choice_env(self._branch_local_nested_model())
+        env.current_state.update({'x': -1.0, 'a': 0.25})
+        action = env.action_space.sample()
+        action['branch'] = 1
+        action['branch_0']['values']['a'] = np.asarray(0.75, dtype=np.float32)
+        _, _, terminated, _, _ = env.step(action)
+        self.assertFalse(terminated)
+        self.assertEqual((env.current_state['a'], env.current_state['y']), (0.25, 3.0))
+        action['branch_0']['values']['a'] = np.asarray(2.0, dtype=np.float32)
+        _, _, terminated, _, info = env.step(action)
+        self.assertTrue(terminated)
+        self.assertEqual(info['invalid_action_reason'], 'action_value_outside_space')
+        action['branch_0']['values']['a'] = True
+        with self.assertRaisesRegex(ValueError, 'scalars'):
+            env.step(action)
+
+    def test_global_and_branch_local_values_are_combined(self):
+        model = self._NESTED_MODEL.replace('x := a;', 'x := *;')
+        env = self._make_guarded_choice_env(model)
+        action = env.action_space.sample()
+        action['branch'], action['branch_0']['branch'] = 0, 1
+        action['values']['a'] = np.asarray(0.75, dtype=np.float32)
+        action['branch_0']['values']['x'] = np.asarray(0.25, dtype=np.float32)
+        proposed = {'a': action['values']['a'], 'x': action['branch_0']['values']['x']}
+        self.assertEqual(env.action_masks(action['values']).tolist(), [True, False])
+        self.assertEqual(env.action_masks(proposed, branch_path=(0,)).tolist(), [False, True])
+        _, _, terminated, _, _ = env.step(action)
+        self.assertFalse(terminated)
+        self.assertEqual((env.current_state['a'], env.current_state['x']), (0.75, 0.25))
+
+    def test_branch_local_values_without_nested_choice(self):
+        model = self._GUARDED_CHOICE_MODEL.replace('a := *;', '', 1)
+        model = model.replace('?a >= 0;', 'a := *; ?a >= 0;')
+        env = self._make_guarded_choice_env(model)
+        self.assertEqual(set(env.action_space.spaces), {'branch', 'values', 'branch_0'})
+        self.assertEqual(set(env.action_space['branch_0'].spaces), {'values'})
+        action = env.action_space.sample()
+        action['branch'] = 0
+        action['branch_0']['values']['a'] = np.asarray(0.5, dtype=np.float32)
+        _, _, terminated, _, _ = env.step(action)
+        self.assertFalse(terminated)
+        self.assertEqual((env.current_state['a'], env.current_state['x']), (0.5, 1.0))
+
+    def test_adapter_supplies_branch_local_values_to_inner_policy(self):
+        env = self._make_guarded_choice_env(self._branch_local_nested_model())
+        calls = []
+
+        def select_inner(_, values, path, mask):
+            calls.append((values, path, mask.tolist()))
+            return 1
+
+        agent = GuardedChoiceAgentAdapter(
+            lambda _: {'branch_0': {'values': {'a': 0.25}}},
+            lambda _, values, mask: 0, nested_branch_policy=select_inner,
+        )
+        action = agent.act(None, env)
+        self.assertEqual(action['values'], {})
+        self.assertEqual(action['branch_0']['branch'], 1)
+        self.assertEqual(calls[0][1:], ((0,), [False, True]))
+        self.assertEqual(float(calls[0][0]['a']), 0.25)
+        _, _, terminated, _, _ = env.step(action)
+        self.assertFalse(terminated)
+        self.assertEqual(env.current_state['y'], 2.0)
+
+    def test_simple_guarded_repair_uses_repaired_branch_values(self):
+        model = self._GUARDED_CHOICE_MODEL.replace('a := *;', '', 1)
+        model = model.replace('?a >= 0;', 'a := *; ?a >= 0;')
+        env = self._make_guarded_choice_env(model, invalid_action_mode='repair')
+        action = env.action_space.sample()
+        action['branch'] = 1
+        action['branch_0']['values']['a'] = np.asarray(0.5, dtype=np.float32)
+        _, _, terminated, _, info = env.step(action)
+        self.assertFalse(terminated)
+        self.assertTrue(info['action_repaired'])
+        self.assertEqual(info['control_action'], 0)
+        self.assertEqual(env.current_state['a'], 0.5)
 
     def test_nested_repair_is_explicitly_unsupported(self):
         with self.assertRaisesRegex(ValueError, 'repair.*nested'):

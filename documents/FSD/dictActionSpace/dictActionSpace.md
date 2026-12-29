@@ -64,8 +64,8 @@ A mask preview and prototype mask-aware agents are implemented for simple guarde
 Work in this order:
 
 1. Add a Car1 integration test for guarded mode that checks the safe-curve branch exposes its inner choice and that the guards select the expected alternative.
-2. Support branch-local continuous assignments in guarded mode. Car1 assigns `a`, `w`, `r`, `xc`, `yc`, `xo`, and `yo` inside the safe-curve branch; the current guarded implementation requires agent-provided values before the outer choice.
-3. Connect PPO to the Car1 values. The current PPO prototype supports one scalar value; reuse the existing [Car1 training wrapper](../../../scripts/train_ppo_car1.py) to derive dependent geometry where appropriate, and decide which values PPO must select.
+2. Support branch-local continuous assignments in guarded mode. Implemented: Car1's safe-curve values are supplied in `branch_2.values`; only the selected branch's values are applied.
+3. Next: connect PPO to the Car1 values (`a`, `w`, `r`, `xc`, `yc`, `xo`, and `yo`). The current PPO prototype supports one scalar value; reuse the existing [Car1 training wrapper](../../../scripts/train_ppo_car1.py) to derive dependent geometry where appropriate, and decide which values PPO must select.
 
 The first milestone is that PPO can select between Car1's two safe-curve alternatives. Keep general nested controllers, nested repair, and the global masking default behind this priority. See [Future Implementation](./future-implementation.md) for the remaining work.
 
