@@ -455,6 +455,60 @@ class TestModelIntegration(unittest.TestCase):
         self.assertTrue(terminated)
         self.assertEqual(info['invalid_action_reason'], 'test_condition_failed')
 
+    @unittest.expectedFailure  # The stopped branch has a choice before later commands.
+    def test_car1_guarded_safe_curve_exposes_and_validates_inner_choices(self):
+        model = KeYmaeraParser(Path('test/input/main/car1.txt').read_text(encoding='utf-8')).parse()
+        code = GymnasiumEnvironmentGenerator('Car1Guarded').generate_environment_code(model)
+        namespace = {'__name__': 'car1_guarded_safe_curve_test'}
+        exec(compile(code, '<car1-guarded-safe-curve>', 'exec'), namespace)
+        env = namespace['KeYmaeraGymEnv'](config_override={'control_choice_mode': 'guarded'})
+        self.addCleanup(env.close)
+        env._run_continuous_dynamics = lambda _: False
+        env.config.update({'reward_function_body': '0.0', 'termination_condition_body': 'False'})
+        self.assertEqual(env.action_space['branch'].n, 3)
+        self.assertEqual(env.action_space['branch_2']['branch'].n, 2)
+        for acceleration, inner in ((0.5, 0), (-0.5, 1), (0.0, 0)):
+            with self.subTest(acceleration=acceleration):
+                self._assert_car1_guarded_safe_curve(env, acceleration, inner)
+
+    def _assert_car1_guarded_safe_curve(self, env, acceleration, inner):
+        env.current_state.update({
+            'x': 10.0, 'y': 10.0, 'v': 0.0, 'dx': -1.0, 'dy': 0.0,
+            'ep': 0.2, 'b': 1.0, 'A': 1.0, 'W': 1.0, 'V': 1.0,
+        })
+        action = env.action_space.sample()
+        action['branch'] = 2
+        action['branch_2']['branch'] = inner
+        values = self._car1_guarded_values(action)
+        values.update({name: np.asarray(value, dtype=np.float32) for name, value in {
+            'a': acceleration, 'w': 0.0, 'r': 1.0, 'xc': 10.0, 'yc': 9.0,
+            'xo': 0.0, 'yo': 0.0,
+        }.items()})
+        state = dict(env.current_state)
+        mask = env.action_masks(values, branch_path=(2,))
+        self.assertEqual(mask.tolist(), [inner == 0, inner == 1])
+        self.assertEqual(env.current_state, state)
+        self.assertTrue(env.action_space.contains(action))
+        _, _, terminated, _, info = env.step(action)
+        self.assertFalse(terminated, info)
+        self.assertEqual(env.current_state['a'], acceleration)
+        env.current_state.update(state)
+        values['xo'] = np.asarray(10.0, dtype=np.float32)
+        values['yo'] = np.asarray(10.0, dtype=np.float32)
+        self.assertEqual(env.action_masks(values, branch_path=(2,)).tolist(), mask.tolist())
+        _, _, terminated, _, info = env.step(action)
+        self.assertTrue(terminated)
+        self.assertEqual(info['invalid_action_stage'], 'later_test')
+
+    @staticmethod
+    def _car1_guarded_values(action):
+        branch = action['branch_2']
+        if 'values' in branch:
+            return branch['values']
+        if 'a' in branch:
+            return branch
+        return action['values']
+
     def test_train_essential_generates_dynamics_invariant_and_guarded_actions(self):
         model_text = Path('test/input/withBound/train_essential.kyx').read_text(encoding='utf-8')
         generator = GymnasiumEnvironmentGenerator('TrainEssential')

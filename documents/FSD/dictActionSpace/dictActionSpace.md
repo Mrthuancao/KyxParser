@@ -57,11 +57,23 @@ The detailed requirements are in:
 
 A mask preview and prototype mask-aware agents are implemented for simple guarded controllers with two or more branches, with or without leading tests. A limited two-level nested choice has a staged mask API, prototype adapter support, and PPO inner-branch learning. General mask-aware integration and the planned default setting are not implemented yet. Final actions still use the termination, penalty, or configured repair behavior in [Invalid Action Handling](./invalid-action-handling.md).
 
-## 6. Verification Summary
+## 6. Next Priority: Car1 Nested Safe-Curve Choice
+
+**Highest priority:** get the nested PPO agent working on the safe-curve choice in the [Car1 model](../../../test/input/main/car1.txt). The target is the inner choice under the outer branch that selects a new safe curve: `v + a*ep >= 0` versus its negation. This is not yet supported in guarded mode.
+
+Work in this order:
+
+1. Add a Car1 integration test for guarded mode that checks the safe-curve branch exposes its inner choice and that the guards select the expected alternative.
+2. Support branch-local continuous assignments in guarded mode. Car1 assigns `a`, `w`, `r`, `xc`, `yc`, `xo`, and `yo` inside the safe-curve branch; the current guarded implementation requires agent-provided values before the outer choice.
+3. Connect PPO to the Car1 values. The current PPO prototype supports one scalar value; reuse the existing [Car1 training wrapper](../../../scripts/train_ppo_car1.py) to derive dependent geometry where appropriate, and decide which values PPO must select.
+
+The first milestone is that PPO can select between Car1's two safe-curve alternatives. Keep general nested controllers, nested repair, and the global masking default behind this priority. See [Future Implementation](./future-implementation.md) for the remaining work.
+
+## 7. Verification Summary
 
 Test discrete-only behavior for regressions, continuous bounds and metadata precedence, nested action construction, all `control_choice_mode` settings, default masking and explicitly unmasked evaluation, mask generation and mask-aware selection, valid and invalid guard paths, invalid-action configuration and diagnostics, and initial-state symbol and predicate handling. Exercise the implementation against six representative control functions from the main input set.
 
-## 7. Implementation Diary
+## 8. Implementation Diary
 
 The specification describes the intended behavior. For a dated record of what has been implemented, verification results, and remaining gaps, see the [Dict Action Space implementation diary](../../note/12-17-2026/dict_action_space_implementation.md). Deferred work is listed in [Future Implementation](./future-implementation.md).
 
