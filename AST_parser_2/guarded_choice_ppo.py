@@ -26,6 +26,7 @@ class Transition:
     rejection_stage: Optional[str]
     nested_branch: Optional[int] = None
     nested_mask: Optional[np.ndarray] = None
+    termination_reason: Optional[str] = None
 
 
 class HybridActorCritic(nn.Module):
@@ -156,7 +157,7 @@ class GuardedChoicePPOAgent:
                 value = learned[name] if name in learned else self.value_provider(
                     observation, self.env, branch, name, learned
                 )
-                values[name] = np.asarray(value, dtype=np.float32)
+                values[name] = np.asarray(value)
             if branch is None:
                 payload.update(values)
             else:
@@ -233,6 +234,7 @@ class GuardedChoicePPOAgent:
         return branch, mask_array, distribution.log_prob(branch)
 
     def act(self, observation, env):
+        self.env = env
         return self.adapter.act(observation, env)
 
     def estimate_value(self, observation):
@@ -288,6 +290,7 @@ def collect_transition(env, agent, observation, step, horizon, bootstrap_at_hori
         float(reward), next_value, done, info.get('invalid_action_reason') is not None,
         info.get('invalid_action_stage'),
         agent.pending.get('nested_branch'), agent.pending.get('nested_mask'),
+        info.get('termination_reason'),
     )
     return transition, next_observation
 

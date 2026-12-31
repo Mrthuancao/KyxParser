@@ -446,6 +446,10 @@ class KeYmaeraGymEnv(gym.Env):
          self.guarded_nested_alternatives, self.guarded_nested_suffixes) = self._extract_simple_guarded_program()
         if self.guarded_nested_alternatives and self.config.get('invalid_action_mode', 'penalize') == 'repair':
             raise ValueError("invalid_action_mode='repair' is not supported for nested guarded choices.")
+        dtype = self.config.get('action_space_dtype', 'float32')
+        if dtype not in ('float32', 'float64'):
+            raise ValueError("Guarded action_space_dtype must be float32 or float64.")
+        self.guarded_value_dtype = np.dtype(dtype)
         self.guarded_global_values = self._guarded_value_names(self.guarded_prefix)
         self.guarded_branch_values = self._guarded_branch_value_names()
         value_spaces, branch_spaces = self._build_simple_guarded_value_spaces()
@@ -576,7 +580,7 @@ class KeYmaeraGymEnv(gym.Env):
             spaces_by_name[name] = spaces.Box(
                 low=float(self._evaluate_expression(limits['min'], {})),
                 high=float(self._evaluate_expression(limits['max'], {})),
-                shape=(), dtype=np.float32,
+                shape=(), dtype=self.guarded_value_dtype,
             )
         return spaces_by_name
 

@@ -96,7 +96,7 @@ class GuardedChoiceAgentAdapter:
         for name, value in proposed_values.items():
             if np.asarray(value).shape != () or isinstance(value, (bool, np.bool_)):
                 raise ValueError("Guarded action values must be numeric scalars.")
-            values[name] = np.asarray(value, dtype=np.float32)
+            values[name] = np.asarray(value, dtype=value_space.spaces[name].dtype)
         if not value_space.contains(values):
             raise ValueError("Guarded action values must fit their Gymnasium spaces.")
         return values

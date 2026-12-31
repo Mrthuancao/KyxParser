@@ -206,3 +206,9 @@ The automatic branch selection described in this entry was superseded by the gua
 
 - PPO now learns multiple shared or branch-local scalar values and can use a provider for remaining values. Branch heads condition on all learned values.
 - The Car1 provider derives geometry from learned acceleration and radius and supplies obstacle measurements; a short guarded PPO rollout exercises the safe-curve mask and update.
+
+## 2026-12-31 — Car1 training and baseline evaluation
+
+- The Car1 script now runs multiple PPO updates and evaluates deterministic PPO against a random agent that selects only enabled outer and inner branches. Both use the same evaluation episode seeds.
+- The report includes reward, safety rejection categories, safe-curve frequency, and inner-choice frequency. The baseline samples acceleration and radius uniformly within the same configured ranges; it does not train.
+- The Car1 script uses float64 action values and a scoped numerical tolerance for the geometry equalities; later safety inequalities remain exact.

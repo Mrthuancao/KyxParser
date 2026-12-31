@@ -149,6 +149,14 @@ class TestGuardedChoice(unittest.TestCase):
         ppo_update(agent.policy, optimizer, transitions, epochs=1, batch_size=2, scale=agent.scale)
         self.assertEqual(len(transitions), 4)
 
+    def test_guarded_action_dtype_defaults_to_float32_and_can_be_overridden(self):
+        env = self._make_guarded_choice_env()
+        self.assertEqual(env.action_space['values']['a'].dtype, np.float32)
+        env = self._make_guarded_choice_env(action_space_dtype='float64')
+        self.assertEqual(env.action_space['values']['a'].dtype, np.float64)
+        with self.assertRaisesRegex(ValueError, 'float32 or float64'):
+            self._make_guarded_choice_env(action_space_dtype='int32')
+
     @staticmethod
     def _two_value_ppo_model():
         model = TestGuardedChoice._GUARDED_CHOICE_MODEL.replace('a := *;', 'a := *; x := *;')
