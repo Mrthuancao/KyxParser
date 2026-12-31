@@ -212,3 +212,8 @@ The automatic branch selection described in this entry was superseded by the gua
 - The Car1 script now runs multiple PPO updates and evaluates deterministic PPO against a random agent that selects only enabled outer and inner branches. Both use the same evaluation episode seeds.
 - The report includes reward, safety rejection categories, safe-curve frequency, and inner-choice frequency. The baseline samples acceleration and radius uniformly within the same configured ranges; it does not train.
 - The Car1 script uses float64 action values and a scoped numerical tolerance for the geometry equalities; later safety inequalities remain exact.
+
+## 2026-12-31 — Multi-seed Car1 comparison
+
+- The Car1 script now supports consecutive seeds, retains per-seed results, and reports means, population standard deviations, and ranges for training and evaluation.
+- Paired reward differences report wins, ties, and losses against the random masked baseline. `--seeds 1` preserves a single-seed experiment; `--seed` selects the starting seed.

@@ -1,4 +1,7 @@
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
+from unittest.mock import patch
 
 import numpy as np
 
@@ -65,3 +68,64 @@ class TestCar1Training(unittest.TestCase):
         self.assertEqual(float(action['branch_2']['values']['xc']), 20.0)
         self.assertEqual(float(action['branch_2']['values']['yc']),
                          30.0 - float(action['branch_2']['values']['r']))
+
+    @staticmethod
+    def _seed_result(seed):
+        ppo_returns = {3: 10.0, 4: 5.0, 5: 0.0}
+        ppo = ppo_returns[seed]
+        return {
+            'training': {'attempted_actions': 4, 'rejected_actions': seed - 3,
+                         'average_reward': ppo, 'safe_curve_rate': 0.5},
+            'evaluation': {
+                'ppo': {'average_episode_return': ppo, 'rejection_rate': (seed - 3) / 4,
+                        'safe_curve_rate': 0.5, 'model_safety_terminations': 0},
+                'random_masked_baseline': {'average_episode_return': 5.0, 'rejection_rate': 0.25,
+                                           'safe_curve_rate': 0.25, 'model_safety_terminations': 0},
+            },
+            'comparison': {
+                'ppo_minus_baseline_average_return': ppo - 5.0,
+                'ppo_minus_baseline_rejection_rate': (seed - 3) / 4 - 0.25,
+                'ppo_minus_baseline_safe_curve_rate': 0.25,
+            },
+        }
+
+    def test_multi_seed_summary_reports_paired_wins_ties_and_losses(self):
+        with patch.object(training, 'run_experiment', side_effect=lambda seed, **kwargs: self._seed_result(seed)) as run:
+            result = training.run_experiments([3, 4, 5], updates=2)
+        self.assertEqual(result['seeds'], [3, 4, 5])
+        self.assertEqual([call.kwargs['seed'] for call in run.call_args_list], [3, 4, 5])
+        self.assertEqual([run['seed'] for run in result['runs']], [3, 4, 5])
+        summary = result['summary']
+        self.assertEqual(summary['evaluation']['ppo']['average_episode_return']['mean'], 5.0)
+        self.assertEqual(summary['evaluation']['random_masked_baseline']['rejection_rate']['mean'], 0.25)
+        self.assertEqual(summary['training']['rejection_rate']['mean'], 0.25)
+        differences = summary['comparison']['ppo_minus_baseline_average_return']
+        self.assertEqual((differences['wins'], differences['ties'], differences['losses']), (1, 1, 1))
+        self.assertEqual((differences['min'], differences['max']), (-5.0, 5.0))
+        self.assertAlmostEqual(differences['std'], np.std([-5.0, 0.0, 5.0]))
+
+    def test_multi_seed_experiment_runs_real_seeds(self):
+        result = training.run_experiments(
+            [3, 4], updates=1, steps_per_update=2, horizon=1, epochs=1,
+            batch_size=2, eval_episodes=2,
+        )
+        self.assertEqual(result['seeds'], [3, 4])
+        self.assertEqual(len(result['runs']), 2)
+        self.assertEqual(result['summary']['comparison']['ppo_minus_baseline_average_return']['wins']
+                         + result['summary']['comparison']['ppo_minus_baseline_average_return']['ties']
+                         + result['summary']['comparison']['ppo_minus_baseline_average_return']['losses'], 2)
+
+    def test_multi_seed_rejects_empty_duplicate_and_negative_seeds(self):
+        for seeds in ([], [3, 3], [-1]):
+            with self.subTest(seeds=seeds):
+                with self.assertRaisesRegex(ValueError, 'distinct, and nonnegative'):
+                    training.run_experiments(seeds)
+
+    def test_cli_expands_seed_count_from_start_seed(self):
+        output = StringIO()
+        with patch('sys.argv', ['train_guarded_ppo_car1.py', '--seed', '3', '--seeds', '2']):
+            with patch.object(training, 'run_experiments', return_value={'seeds': [3, 4]}) as run:
+                with redirect_stdout(output):
+                    training.main()
+        self.assertEqual(list(run.call_args.args[0]), [3, 4])
+        self.assertIn('"seeds": [', output.getvalue())

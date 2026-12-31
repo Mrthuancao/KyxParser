@@ -1,10 +1,11 @@
 """Train and evaluate guarded PPO on Car1 against a random masked baseline.
 
-Run: python scripts/train_guarded_ppo_car1.py --updates 4 --steps 8 --eval-episodes 8
+Run: python scripts/train_guarded_ppo_car1.py --seeds 5 --updates 4 --steps 8 --eval-episodes 8
 """
 import argparse
 import json
 import math
+import statistics
 import sys
 from contextlib import ExitStack
 from pathlib import Path
@@ -244,6 +245,64 @@ def run_experiment(seed=3, updates=4, steps_per_update=8, horizon=1, epochs=2,
         }
 
 
+def metric_summary(values):
+    values = list(values)
+    return {
+        'mean': statistics.fmean(values), 'std': statistics.pstdev(values),
+        'min': min(values), 'max': max(values),
+    }
+
+
+def summarize_experiments(runs):
+    return {
+        'training': _summarize_training_seeds(runs),
+        'evaluation': _summarize_evaluation_seeds(runs),
+        'comparison': _summarize_comparison_seeds(runs),
+    }
+
+
+def _summarize_training_seeds(runs):
+    return {
+        'average_reward': metric_summary(run['training']['average_reward'] for run in runs),
+        'rejection_rate': metric_summary(
+            run['training']['rejected_actions'] / run['training']['attempted_actions'] for run in runs
+        ),
+        'safe_curve_rate': metric_summary(run['training']['safe_curve_rate'] for run in runs),
+    }
+
+
+def _summarize_evaluation_seeds(runs):
+    metrics = ('average_episode_return', 'rejection_rate', 'safe_curve_rate', 'model_safety_terminations')
+    return {
+        agent: {metric: metric_summary(run['evaluation'][agent][metric] for run in runs)
+                for metric in metrics}
+        for agent in ('ppo', 'random_masked_baseline')
+    }
+
+
+def _summarize_comparison_seeds(runs):
+    comparison = {
+        metric: metric_summary(run['comparison'][metric] for run in runs)
+        for metric in ('ppo_minus_baseline_average_return', 'ppo_minus_baseline_rejection_rate',
+                       'ppo_minus_baseline_safe_curve_rate')
+    }
+    differences = [run['comparison']['ppo_minus_baseline_average_return'] for run in runs]
+    comparison['ppo_minus_baseline_average_return'].update({
+        'wins': sum(value > 0 and not math.isclose(value, 0, abs_tol=1e-9) for value in differences),
+        'ties': sum(math.isclose(value, 0, abs_tol=1e-9) for value in differences),
+        'losses': sum(value < 0 and not math.isclose(value, 0, abs_tol=1e-9) for value in differences),
+    })
+    return comparison
+
+
+def run_experiments(seeds, **settings):
+    seeds = list(seeds)
+    if not seeds or len(set(seeds)) != len(seeds) or any(seed < 0 for seed in seeds):
+        raise ValueError("Seeds must be nonempty, distinct, and nonnegative.")
+    runs = [{'seed': seed, **run_experiment(seed=seed, **settings)} for seed in seeds]
+    return {'seeds': seeds, 'runs': runs, 'summary': summarize_experiments(runs)}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--steps', '--steps-per-update', dest='steps_per_update', type=int, default=8)
@@ -252,12 +311,15 @@ def main():
     parser.add_argument('--epochs', type=int, default=2)
     parser.add_argument('--batch-size', type=int, default=8)
     parser.add_argument('--eval-episodes', type=int, default=8)
-    parser.add_argument('--seed', type=int, default=3)
+    parser.add_argument('--seed', type=int, default=3, help='First seed (default: 3)')
+    parser.add_argument('--seeds', type=int, default=5, help='Number of consecutive seeds (default: 5)')
     args = parser.parse_args()
     if args.seed < 0 or min(args.steps_per_update, args.updates, args.horizon, args.epochs,
-                           args.batch_size, args.eval_episodes) < 1:
+                           args.batch_size, args.eval_episodes, args.seeds) < 1:
         parser.error('Seed must be nonnegative and all training/evaluation counts must be positive')
-    print(json.dumps(run_experiment(**vars(args)), indent=2))
+    settings = vars(args).copy()
+    start, count = settings.pop('seed'), settings.pop('seeds')
+    print(json.dumps(run_experiments(range(start, start + count), **settings), indent=2))
 
 
 if __name__ == '__main__':
