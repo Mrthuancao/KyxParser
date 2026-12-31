@@ -9,6 +9,7 @@ from unittest.mock import patch
 import numpy as np
 import torch
 
+from car1_guarded_values import car1_guarded_value_provider
 from guarded_choice_agent import GuardedChoiceAgentAdapter
 from guarded_choice_ppo import (
     GuardedChoicePPOAgent,
@@ -147,6 +148,86 @@ class TestGuardedChoice(unittest.TestCase):
         optimizer = torch.optim.Adam(agent.policy.parameters(), lr=3e-4)
         ppo_update(agent.policy, optimizer, transitions, epochs=1, batch_size=2, scale=agent.scale)
         self.assertEqual(len(transitions), 4)
+
+    @staticmethod
+    def _two_value_ppo_model():
+        model = TestGuardedChoice._GUARDED_CHOICE_MODEL.replace('a := *;', 'a := *; x := *;')
+        return model.replace('    Real x;', '    // @var: bound=[-1:1]\n    Real x;')
+
+    def test_ppo_samples_and_trains_two_shared_values(self):
+        env = self._make_guarded_choice_env(self._two_value_ppo_model())
+        agent = GuardedChoicePPOAgent(env, use_action_mask=True)
+        with patch('guarded_choice_ppo.Beta.sample', return_value=torch.tensor([[0.75, 0.25]])):
+            transition, _ = collect_transition(env, agent, env._get_observation(), 0, 1)
+        self.assertEqual(transition.unit_value, (0.75, 0.25))
+        self.assertEqual(transition.mask.tolist(), [True, False])
+        self.assertFalse(transition.rejected)
+        observations = torch.as_tensor(transition.observation).reshape(1, -1)
+        unit_values = torch.tensor([transition.unit_value])
+        branches = torch.tensor([transition.branch])
+        masks = torch.as_tensor(transition.mask).reshape(1, -1)
+        probabilities, _, _ = evaluate_actions(
+            agent.policy, observations, unit_values, branches, masks, np.log(agent.scale)
+        )
+        self.assertAlmostEqual(transition.log_probability, probabilities.item(), places=5)
+        optimizer = torch.optim.Adam(agent.policy.parameters(), lr=3e-4)
+        ppo_update(agent.policy, optimizer, [transition], epochs=1, batch_size=1, scale=agent.scale)
+        self.assertTrue(all(torch.isfinite(param).all() for param in agent.policy.parameters()))
+
+    def test_ppo_samples_branch_local_values_alongside_shared_values(self):
+        model = self._NESTED_MODEL.replace('x := a;', 'x := a; r := *;')
+        model = model.replace('    Real y;', '    // @var: bound=[0.5:2]\n    Real r;\n    Real y;')
+        env = self._make_guarded_choice_env(model)
+        agent = GuardedChoicePPOAgent(env, use_action_mask=True)
+        self.assertEqual(agent.value_names, ('a', 'r'))
+        with patch('guarded_choice_ppo.Beta.sample', return_value=torch.tensor([[0.75, 0.5]])):
+            action = agent.act(env._get_observation(), env)
+        self.assertEqual(float(action['values']['a']), 0.5)
+        self.assertEqual(float(action['branch_0']['values']['r']), 1.25)
+        self.assertTrue(env.action_space.contains(action))
+
+    def test_car1_ppo_uses_derived_values_and_nested_masks(self):
+        model = Path(__file__).resolve().parents[2] / 'test' / 'input' / 'main' / 'car1.txt'
+        env = self._make_guarded_choice_env(model.read_text(encoding='utf-8'))
+        env.current_state.update({
+            'x': 10.0, 'y': 10.0, 'v': 0.0, 'dx': -1.0, 'dy': 0.0,
+            'ep': 0.2, 'b': 1.0, 'A': 1.0, 'W': 1.0, 'V': 1.0,
+        })
+        env.initial_state_samplers.update({'xo': lambda: 0.0, 'yo': lambda: 0.0})
+        agent = GuardedChoicePPOAgent(
+            env, use_action_mask=True, value_names=('a', 'r'),
+            value_provider=car1_guarded_value_provider,
+            value_bounds={'a': (-0.5, 0.5), 'r': (0.5, 10.0)},
+        )
+        with patch('guarded_choice_ppo.Beta.sample', return_value=torch.tensor([[0.75, 0.5]])):
+            with patch('guarded_choice_ppo.Categorical.sample',
+                       side_effect=[torch.tensor([2]), torch.tensor([0])]):
+                transition, _ = collect_transition(env, agent, env._get_observation(), 0, 1)
+        self.assertEqual((transition.branch, transition.nested_branch), (2, 0))
+        self.assertEqual(transition.nested_mask.tolist(), [True, False])
+        self.assertFalse(transition.rejected)
+        self.assertEqual(env.current_state['w'], 0.0)
+        self.assertEqual(env.current_state['xc'], 10.0)
+        self.assertEqual(env.current_state['yc'], 10.0 - env.current_state['r'])
+        optimizer = torch.optim.Adam(agent.policy.parameters(), lr=3e-4)
+        ppo_update(agent.policy, optimizer, [transition], epochs=1, batch_size=1, scale=agent.scale)
+
+    def test_car1_ppo_inner_head_keeps_learned_values_from_inactive_branches(self):
+        model = Path(__file__).resolve().parents[2] / 'test' / 'input' / 'main' / 'car1.txt'
+        env = self._make_guarded_choice_env(model.read_text(encoding='utf-8'))
+        env.current_state.update({'x': 10.0, 'y': 10.0, 'v': 0.0, 'dx': -1.0, 'dy': 0.0})
+        agent = GuardedChoicePPOAgent(
+            env, use_action_mask=True, value_names=('a', 'r'),
+            value_provider=car1_guarded_value_provider, value_bounds={'r': (0.5, 10.0)},
+        )
+        with patch('guarded_choice_ppo.Beta.sample', return_value=torch.tensor([[0.75, 0.5]])):
+            with patch('guarded_choice_ppo.Categorical.sample',
+                       side_effect=[torch.tensor([1]), torch.tensor([0])]):
+                action = agent.act(env._get_observation(), env)
+        self.assertEqual(action['branch'], 1)
+        self.assertEqual(action['branch_1']['branch'], 0)
+        self.assertNotIn('a', action['branch_1']['values'])
+        self.assertTrue(env.action_space.contains(action))
 
     def test_training_counts_rejections_and_uses_fixed_step_budget(self):
         env = self._make_guarded_choice_env()

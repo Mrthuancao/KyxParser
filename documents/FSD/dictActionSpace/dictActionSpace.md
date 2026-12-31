@@ -59,13 +59,13 @@ A mask preview and prototype mask-aware agents are implemented for simple guarde
 
 ## 6. Next Priority: Car1 Nested Safe-Curve Choice
 
-**Highest priority:** get the nested PPO agent working on the safe-curve choice in the [Car1 model](../../../test/input/main/car1.txt). The target is the inner choice under the outer branch that selects a new safe curve: `v + a*ep >= 0` versus its negation. This is not yet supported in guarded mode.
+**Highest priority:** get the nested PPO agent working on the safe-curve choice in the [Car1 model](../../../test/input/main/car1.txt). The target is the inner choice under the outer branch that selects a new safe curve: `v + a*ep >= 0` versus its negation. Guarded mode and the nested PPO prototype now support this target; longer training and evaluation remain separate from the short rollout.
 
 Work in this order:
 
 1. Add a Car1 integration test for guarded mode that checks the safe-curve branch exposes its inner choice and that the guards select the expected alternative.
 2. Support branch-local continuous assignments in guarded mode. Implemented: Car1's safe-curve values are supplied in `branch_2.values`; only the selected branch's values are applied.
-3. Next: connect PPO to the Car1 values (`a`, `w`, `r`, `xc`, `yc`, `xo`, and `yo`). The current PPO prototype supports one scalar value; reuse the existing [Car1 training wrapper](../../../scripts/train_ppo_car1.py) to derive dependent geometry where appropriate, and decide which values PPO must select.
+3. Connect PPO to the Car1 values (`a`, `w`, `r`, `xc`, `yc`, `xo`, and `yo`). PPO now learns `a` and `r`; the Car1 guarded value provider derives `w`, `xc`, and `yc` and supplies obstacle measurements `xo` and `yo`. Run `python scripts/train_guarded_ppo_car1.py --steps 8 --seed 3` for a short rollout and update. The existing [Car1 training wrapper](../../../scripts/train_ppo_car1.py) is the reference for the geometry.
 
 The first milestone is that PPO can select between Car1's two safe-curve alternatives. Keep general nested controllers, nested repair, and the global masking default behind this priority. See [Future Implementation](./future-implementation.md) for the remaining work.
 

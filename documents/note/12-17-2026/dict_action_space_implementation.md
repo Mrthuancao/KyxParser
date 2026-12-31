@@ -201,3 +201,8 @@ The automatic branch selection described in this entry was superseded by the gua
 
 - Guarded actions can supply branch-local continuous values under `branch_i.values`; inactive payloads are validated but not applied. Inner masks accept shared and selected-branch values.
 - The Car1 guarded safe-curve integration passes, including inner masks and later safety rejection. PPO still only supports one shared scalar value.
+
+## 2026-12-29 — Multi-value PPO and Car1 rollout
+
+- PPO now learns multiple shared or branch-local scalar values and can use a provider for remaining values. Branch heads condition on all learned values.
+- The Car1 provider derives geometry from learned acceleration and radius and supplies obstacle measurements; a short guarded PPO rollout exercises the safe-curve mask and update.

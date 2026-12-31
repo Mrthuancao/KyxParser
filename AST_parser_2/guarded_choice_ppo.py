@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from typing import Optional
+from typing import Optional, Union
 
 import numpy as np
 import torch
@@ -14,7 +14,7 @@ from guarded_choice_agent import GuardedChoiceAgentAdapter
 @dataclass
 class Transition:
     observation: np.ndarray
-    unit_value: float
+    unit_value: Union[float, tuple[float, ...]]
     branch: int
     mask: np.ndarray
     log_probability: float
@@ -29,7 +29,8 @@ class Transition:
 
 
 class HybridActorCritic(nn.Module):
-    def __init__(self, observation_size: int, branch_count: int, nested_branch_counts=None):
+    def __init__(self, observation_size: int, branch_count: int, nested_branch_counts=None,
+                 value_count=1):
         super().__init__()
         self.encoder = nn.Sequential(
             nn.Linear(observation_size, 64),
@@ -37,17 +38,17 @@ class HybridActorCritic(nn.Module):
             nn.Linear(64, 64),
             nn.Tanh(),
         )
-        self.alpha_head = nn.Linear(64, 1)
-        self.beta_head = nn.Linear(64, 1)
+        self.alpha_head = nn.Linear(64, value_count)
+        self.beta_head = nn.Linear(64, value_count)
         self.critic = nn.Linear(64, 1)
         self.branch_head = nn.Sequential(
-            nn.Linear(65, 64),
+            nn.Linear(64 + value_count, 64),
             nn.Tanh(),
             nn.Linear(64, branch_count),
         )
         self.nested_branch_counts = dict(nested_branch_counts or {})
         self.nested_branch_heads = nn.ModuleDict({
-            str(parent): nn.Sequential(nn.Linear(65, 64), nn.Tanh(), nn.Linear(64, count))
+            str(parent): nn.Sequential(nn.Linear(64 + value_count, 64), nn.Tanh(), nn.Linear(64, count))
             for parent, count in self.nested_branch_counts.items()
         })
 
@@ -65,27 +66,66 @@ class HybridActorCritic(nn.Module):
 
 
 class GuardedChoicePPOAgent:
-    def __init__(self, env, use_action_mask: bool, deterministic: bool = False):
-        value_spaces = env.action_space['values'].spaces
-        if len(value_spaces) != 1:
-            raise ValueError("This PPO prototype requires exactly one continuous value.")
-        self.value_name, value_space = next(iter(value_spaces.items()))
-        if value_space.shape != ():
-            raise ValueError("The continuous action value must be a scalar.")
-        self.low = float(value_space.low)
-        self.scale = float(value_space.high) - self.low
-        if not np.isfinite(self.low) or not np.isfinite(self.scale) or self.scale <= 0:
-            raise ValueError("The continuous action value must have finite bounds.")
+    def __init__(self, env, use_action_mask: bool, deterministic: bool = False,
+                 value_names=None, value_provider=None, value_bounds=None):
+        self.value_fields = self._value_fields(env)
+        self.value_names = self._selected_value_names(value_names, value_provider)
+        self.value_provider = value_provider
+        self.env = env
+        self.lows, self.scales = self._value_bounds(value_bounds)
+        self.low = self.lows[0] if len(self.value_names) == 1 else self.lows
+        self.scale = float(np.prod(self.scales))
+        self.value_name = self.value_names[0] if len(self.value_names) == 1 else None
         branch_count = env.action_space['branch'].n
         nested_counts = {
             parent: env.action_space[f'branch_{parent}']['branch'].n
             for parent in range(branch_count) if f'branch_{parent}' in env.action_space.spaces
+            and 'branch' in env.action_space[f'branch_{parent}'].spaces
         }
-        self.policy = HybridActorCritic(env.observation_space.shape[0], branch_count, nested_counts)
+        self.policy = HybridActorCritic(
+            env.observation_space.shape[0], branch_count, nested_counts, len(self.value_names)
+        )
         self.deterministic = deterministic
         self.pending = {}
         self.adapter = GuardedChoiceAgentAdapter(
             self.propose_values, self.select_branch, use_action_mask, self.select_nested_branch
+        )
+
+    @staticmethod
+    def _value_fields(env):
+        fields = {None: env.action_space['values'].spaces}
+        for index in range(env.action_space['branch'].n):
+            branch = env.action_space.spaces.get(f'branch_{index}')
+            if branch is not None and 'values' in branch.spaces:
+                fields[index] = branch['values'].spaces
+        return fields
+
+    def _selected_value_names(self, value_names, provider):
+        available = list(dict.fromkeys(name for fields in self.value_fields.values() for name in fields))
+        selected = tuple(available if value_names is None else value_names)
+        if not selected or len(set(selected)) != len(selected) or not set(selected) <= set(available):
+            raise ValueError("PPO requires distinct continuous value names present in the action space.")
+        if set(selected) != set(available) and provider is None:
+            raise ValueError("A value provider is required for unlearned guarded values.")
+        return selected
+
+    def _value_bounds(self, overrides):
+        bounds = {}
+        for name in self.value_names:
+            spaces_for_name = [fields[name] for fields in self.value_fields.values() if name in fields]
+            for space in spaces_for_name:
+                if space.shape != ():
+                    raise ValueError("The continuous action value must be a scalar.")
+                if np.any(space.low != spaces_for_name[0].low) or np.any(space.high != spaces_for_name[0].high):
+                    raise ValueError(f"Inconsistent bounds for PPO value '{name}'.")
+            low, high = (overrides or {}).get(name, (spaces_for_name[0].low, spaces_for_name[0].high))
+            if not np.isfinite(low) or not np.isfinite(high) or low >= high:
+                raise ValueError("The continuous action value must have finite bounds.")
+            if low < spaces_for_name[0].low or high > spaces_for_name[0].high:
+                raise ValueError(f"PPO value bounds exceed the action space for '{name}'.")
+            bounds[name] = (float(low), float(high - low))
+        return np.array([bounds[name][0] for name in self.value_names]), np.array(
+            [bounds[name][1] for name in self.value_names]
         )
 
     def propose_values(self, observation):
@@ -94,29 +134,46 @@ class GuardedChoicePPOAgent:
             _, alpha, beta, state_value = self.policy(observation_tensor)
             distribution = Beta(alpha, beta)
             unit_value = distribution.mean if self.deterministic else distribution.sample()
-            action_value = np.float32(self.low + unit_value.item() * self.scale)
-            unit_value = torch.tensor(
-                [[(float(action_value) - self.low) / self.scale]], dtype=torch.float32
-            )
-            value_log_probability = (
-                Beta(alpha, beta).log_prob(unit_value).sum(-1) - np.log(self.scale)
-            )
+            action_values = np.asarray(self.lows + unit_value.numpy()[0] * self.scales, dtype=np.float32)
+            unit_value = torch.as_tensor((action_values - self.lows) / self.scales, dtype=torch.float32).reshape(1, -1)
+            value_log_probability = Beta(alpha, beta).log_prob(unit_value).sum(-1) - np.log(self.scale)
         self.pending = {
             'observation': np.asarray(observation, dtype=np.float32).copy(),
-            'unit_value': float(unit_value.item()),
+            'unit_value': self._stored_unit_values(unit_value),
             'value_log_probability': float(value_log_probability.item()),
             'state_value': float(state_value.item()),
             'nested_branch': None,
             'nested_mask': None,
+            'learned_values': dict(zip(self.value_names, action_values)),
         }
-        return {self.value_name: np.asarray(action_value, dtype=np.float32)}
+        return self._proposed_payload(observation, self.pending['learned_values'])
+
+    def _proposed_payload(self, observation, learned):
+        payload = {}
+        for branch, fields in self.value_fields.items():
+            values = {}
+            for name in fields:
+                value = learned[name] if name in learned else self.value_provider(
+                    observation, self.env, branch, name, learned
+                )
+                values[name] = np.asarray(value, dtype=np.float32)
+            if branch is None:
+                payload.update(values)
+            else:
+                payload[f'branch_{branch}'] = {'values': values}
+        return payload
+
+    @staticmethod
+    def _stored_unit_values(values):
+        items = values.flatten().tolist()
+        return items[0] if len(items) == 1 else tuple(items)
 
     def select_branch(self, observation, values, mask):
         unit_value = self._unit_value(values)
         logits = self._branch_logits(observation, unit_value)
         branch, mask_array, log_probability = self._sample_branch(logits, mask)
         self.pending.update({
-            'unit_value': float(unit_value.item()),
+            'unit_value': self._stored_unit_values(unit_value),
             'branch': int(branch.item()),
             'mask': mask_array.copy(),
             'log_probability': (
@@ -140,8 +197,20 @@ class GuardedChoicePPOAgent:
         return int(branch.item())
 
     def _unit_value(self, values):
-        actual_value = float(values[self.value_name])
-        return torch.tensor([[(actual_value - self.low) / self.scale]], dtype=torch.float32)
+        actual = []
+        for name in self.value_names:
+            if name in values:
+                actual.append(float(values[name]))
+                continue
+            for field in values.values():
+                if isinstance(field, dict) and name in field.get('values', {}):
+                    actual.append(float(field['values'][name]))
+                    break
+            else:
+                if name not in self.pending.get('learned_values', {}):
+                    raise ValueError(f"Missing PPO value '{name}'.")
+                actual.append(float(self.pending['learned_values'][name]))
+        return torch.as_tensor((np.asarray(actual) - self.lows) / self.scales, dtype=torch.float32).reshape(1, -1)
 
     def _branch_logits(self, observation, unit_value, parent=None):
         observation_tensor = torch.as_tensor(observation, dtype=torch.float32).reshape(1, -1)
@@ -282,7 +351,9 @@ def _add_nested_action_probabilities(
 
 def ppo_update(policy, optimizer, transitions, epochs: int, batch_size: int, scale: float):
     observations = torch.as_tensor(np.stack([item.observation for item in transitions]))
-    unit_values = torch.tensor([item.unit_value for item in transitions]).unsqueeze(-1)
+    unit_values = torch.as_tensor(
+        np.stack([np.atleast_1d(item.unit_value) for item in transitions]), dtype=torch.float32
+    )
     branches = torch.tensor([item.branch for item in transitions], dtype=torch.long)
     masks = torch.as_tensor(np.stack([item.mask for item in transitions]), dtype=torch.bool)
     nested_branches = torch.tensor(
