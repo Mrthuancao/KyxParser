@@ -30,6 +30,8 @@ The detailed requirements are in:
 4. [Invalid Action Handling](./invalid-action-handling.md)
 5. [AST and Symbol Metadata](./ast-and-symbol-metadata.md)
 
+Open discussion: [Who Should Resolve Nondeterministic Assignments?](./nondeterministic-assignment-purpose.md) documents the current agent-selection assumption and the questions to raise with the professor.
+
 ## 4. Cross-Cutting Defaults
 
 - `control_choice_mode` is planned to default to `guarded`: the agent selects alternatives and the environment checks any leading tests. Alternatives without a leading test are always enabled. The current implementation still defaults to `agent`.

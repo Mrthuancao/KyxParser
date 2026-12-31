@@ -19,6 +19,8 @@ Classify symbols by their declarations:
 - Definitions are not automatically mutable state and should not become action or observation fields solely because they appear in an expression.
 - A declared mutable variable may be included in initial-state sampling according to its metadata and the initial-state condition.
 
+The current generator exposes nondeterministic assignments in `controlFunc` as agent-selectable values. This is an implementation assumption; the parser does not currently determine the intended role of each assignment. See [Who Should Resolve Nondeterministic Assignments?](./nondeterministic-assignment-purpose.md) for the open question and the Car1 example.
+
 ## Initial-State Predicate Classification
 
 Classify initial-state constraints into categories that the initial-state generator can recognize or report:
