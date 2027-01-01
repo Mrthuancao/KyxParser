@@ -1,6 +1,8 @@
 # Future Implementation
 
-## Highest priority: Car1 nested safe-curve choice
+The [active priority list](./priority-list.md) is the current ordered backlog. This file records deferred work and earlier milestones.
+
+## Car1 nested safe-curve milestone
 
 Get the nested PPO agent working on the safe-curve branch in [Car1](../../../test/input/main/car1.txt). Start with a guarded-mode integration test for its two inner alternatives, then support branch-local continuous assignments and connect PPO to Car1's values. The existing [Car1 training wrapper](../../../scripts/train_ppo_car1.py) derives dependent geometry and is a reference for this work. The first milestone is selecting between the two safe-curve alternatives; general nested-controller support is not required to reach it. See [the priority section](./dictActionSpace.md#6-next-priority-car1-nested-safe-curve-choice).
 

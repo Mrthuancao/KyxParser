@@ -2,6 +2,8 @@
 
 This diary records implementation progress and decisions. The [Functional Specification](../../FSD/dictActionSpace/dictActionSpace.md) remains the source of intended behavior; this file describes the current implementation.
 
+Completed items are removed from the [active priority list](../../FSD/dictActionSpace/priority-list.md) and recorded here with a date and verification.
+
 ## 2026-12-17 — Initial continuous-value slice
 
 ### Goal

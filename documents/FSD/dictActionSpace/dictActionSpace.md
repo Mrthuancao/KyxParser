@@ -30,7 +30,7 @@ The detailed requirements are in:
 4. [Invalid Action Handling](./invalid-action-handling.md)
 5. [AST and Symbol Metadata](./ast-and-symbol-metadata.md)
 
-Open discussion: [Who Should Resolve Nondeterministic Assignments?](./nondeterministic-assignment-purpose.md) documents the current agent-selection assumption and the questions to raise with the professor.
+Open discussion: [Who Should Resolve Nondeterministic Assignments?](../ToBeDiscuss/nondeterministic-assignment-purpose.md) documents the current agent-selection assumption and the questions to raise with the professor.
 
 ## 4. Cross-Cutting Defaults
 
@@ -70,6 +70,8 @@ Work in this order:
 3. Connect PPO to the Car1 values (`a`, `w`, `r`, `xc`, `yc`, `xo`, and `yo`). PPO now learns `a` and `r`; the Car1 guarded value provider derives `w`, `xc`, and `yc` and supplies obstacle measurements `xo` and `yo`. Run `python scripts/train_guarded_ppo_car1.py --steps 8 --seed 3` for a short rollout and update. The existing [Car1 training wrapper](../../../scripts/train_ppo_car1.py) is the reference for the geometry.
 
 The first milestone is that PPO can select between Car1's two safe-curve alternatives. Keep general nested controllers, nested repair, and the global masking default behind this priority. See [Future Implementation](./future-implementation.md) for the remaining work.
+
+The [active priority list](./priority-list.md) is the current ordered backlog. It may change; completed items are removed from that list and recorded in the implementation diary.
 
 ## 7. Verification Summary
 
