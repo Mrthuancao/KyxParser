@@ -59,6 +59,8 @@ class GymEnvironmentConfig:
     ode_solver_method: str = "DOP853" # Default ODE solver, changed from "dopri5" to "DOP853"
     ode_solver_step_size: float = 0.001 # Default step size for ODE solver
     ode_solver_tolerance: float = 1e-6 # Default tolerance for ODE solver
+    comparison_abs_tolerance: float = 1e-8
+    comparison_rel_tolerance: float = 1e-9
     initial_state_sampling_config: Dict[str, Any] = field(default_factory=dict) # e.g., {'x': {'min': 0, 'max': 1}}
     seed: Optional[int] = None
     render_mode: Optional[str] = None

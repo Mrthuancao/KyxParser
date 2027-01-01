@@ -2,7 +2,7 @@
 
 This diary records implementation progress and decisions. The [Functional Specification](../../FSD/dictActionSpace/dictActionSpace.md) remains the source of intended behavior; this file describes the current implementation.
 
-Completed items are removed from the [active priority list](../../FSD/dictActionSpace/priority-list.md) and recorded here with a date and verification.
+Completed items move to the **Completed** section of the [priority list](../../FSD/dictActionSpace/priority-list.md) and are recorded here with a date and verification.
 
 ## 2026-12-17 — Initial continuous-value slice
 
@@ -224,3 +224,9 @@ The automatic branch selection described in this entry was superseded by the gua
 
 - Added a state-carryover test and ran the five-seed comparison with `--horizon 5`. The report now summarizes average episode length across seeds as well as reward and safety rejections.
 - PPO won 4 seeds and lost 1 on average episode return; model safety terminations still varied substantially, so this is not evidence of reliable longer-horizon performance.
+
+## 2027-01-01 — Car1 stopping-boundary normalization
+
+- Added configurable numeric equality tolerances to generated environments: absolute `1e-8` and relative `1e-9` by default. `=` and `!=` use the same rule; strict inequalities remain unchanged. No model-specific variable resets are needed.
+- Regression tests cover stopping from rest and from positive velocity, and confirm that tiny roundoff is accepted without modifying `w`. The obstacle safety inequalities remain unchanged.
+- Reran five seeds with `--horizon 5`: PPO won all five comparisons, and neither agent had model-safety terminations. Seed 7 completed all 40 evaluation actions without rejection.

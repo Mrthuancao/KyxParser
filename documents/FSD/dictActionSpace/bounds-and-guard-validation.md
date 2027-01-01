@@ -37,6 +37,8 @@ Preserve these predicates in the AST and keep them available for runtime validat
 - Strict comparisons remain runtime checks; Gymnasium `Box` ranges are inclusive.
 - Guards that cannot be evaluated safely must not be treated as passing.
 
+Numeric equality (`=`) and inequality (`!=`) use configurable tolerances: `comparison_abs_tolerance` defaults to `1e-8` and `comparison_rel_tolerance` to `1e-9`. Set both to `0` for strict equality. Other comparisons (`<`, `<=`, `>`, `>=`) remain exact; obstacle safety inequalities are not relaxed. The same comparison behavior is used for controller tests and generated model predicates.
+
 Invalid actions follow [Invalid Action Handling](./invalid-action-handling.md).
 
 ## Initial-State Constraints and Symbols

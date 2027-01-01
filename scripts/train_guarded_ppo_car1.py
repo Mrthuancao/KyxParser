@@ -34,44 +34,7 @@ def create_environment():
     env = namespace['KeYmaeraGymEnv'](config_override={
         'control_choice_mode': 'guarded', 'action_space_dtype': 'float64',
     })
-    env._controller_test_handler = lambda formula: car1_geometry_test(env, formula)
-    env._isWellformedDir_impl = car1_wellformed_direction
-    env.user_defined_functions['isWellformedDir'] = car1_wellformed_direction
     return env
-
-
-def conjunction_parts(formula):
-    if getattr(formula, 'op', None) in ('&', '&&'):
-        return conjunction_parts(formula.left) + conjunction_parts(formula.right)
-    return [formula]
-
-
-def car1_geometry_test(env, formula):
-    """Allow roundoff only for Car1's geometry equalities, not safety inequalities."""
-    parts = conjunction_parts(formula)
-    if len(parts) != 5 or [getattr(part, 'op', None) for part in parts] != ['!=', '=', '=', '=', '=']:
-        return None
-    if (getattr(parts[0].left, 'name', None), getattr(parts[2].left, 'name', None),
-            getattr(parts[3].left, 'name', None)) != ('r', 'dx', 'dy'):
-        return None
-    if not env._evaluate_expression(parts[0], env.current_state):
-        return False
-    for part in parts[1:]:
-        left = float(env._evaluate_expression(part.left, env.current_state))
-        right = float(env._evaluate_expression(part.right, env.current_state))
-        if not math.isclose(left, right, rel_tol=1e-9, abs_tol=1e-9):
-            return False
-    return True
-
-
-def car1_wellformed_direction(x, y, v, w, r, dx, dy, xc, yc):
-    if r == 0:
-        return False
-    return all(math.isclose(left, right, rel_tol=1e-9, abs_tol=1e-9) for left, right in (
-        (r * r, (x - xc) ** 2 + (y - yc) ** 2),
-        (dx * dx + dy * dy, 1.0), (dx, -(y - yc) / r),
-        (dy, (x - xc) / r), (r * w, v),
-    ))
 
 
 def reset_car1_episode(env):

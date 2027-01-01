@@ -157,6 +157,23 @@ class TestGuardedChoice(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'float32 or float64'):
             self._make_guarded_choice_env(action_space_dtype='int32')
 
+    def test_numeric_comparison_tolerance_is_configurable_and_inequalities_stay_exact(self):
+        model = self._GUARDED_CHOICE_MODEL.replace('?a >= 0; ?a < 0.75;', '?a = 0;')
+        env = self._make_guarded_choice_env(model)
+        values = self._guarded_choice_action(0, 1e-9)['values']
+        self.assertEqual(env.action_masks(values).tolist(), [True, False])
+        self.assertTrue(env._numeric_equal(0.0, -2e-9))
+        self.assertFalse(env._numeric_not_equal(0.0, -2e-9))
+        self.assertTrue(env._evaluate_expression('0.000000001 > 0', {}))
+        strict = self._make_guarded_choice_env(
+            model, comparison_abs_tolerance=0.0, comparison_rel_tolerance=0.0
+        )
+        self.assertEqual(strict.action_masks(values).tolist(), [False, False])
+        for setting in ('comparison_abs_tolerance', 'comparison_rel_tolerance'):
+            with self.subTest(setting=setting):
+                with self.assertRaisesRegex(ValueError, 'finite nonnegative'):
+                    self._make_guarded_choice_env(**{setting: -1.0})
+
     @staticmethod
     def _two_value_ppo_model():
         model = TestGuardedChoice._GUARDED_CHOICE_MODEL.replace('a := *;', 'a := *; x := *;')

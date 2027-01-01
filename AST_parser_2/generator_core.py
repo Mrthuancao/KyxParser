@@ -122,6 +122,10 @@ class GymnasiumEnvironmentGenerator:
         elif isinstance(formula, Comparison):
             left_str = self._term_to_string_python(formula.left)
             right_str = self._term_to_string_python(formula.right)
+            if formula.op in ('=', '=='):
+                return f"self._numeric_equal({left_str}, {right_str})"
+            if formula.op == '!=':
+                return f"self._numeric_not_equal({left_str}, {right_str})"
             op = self._PYTHON_FORMULA_OPS.get(formula.op, formula.op)
             return f"({left_str} {op} {right_str})"
         elif isinstance(formula, BinaryFormulaOp):

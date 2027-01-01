@@ -58,6 +58,8 @@ class KeYmaeraGymEnv(gym.Env):
         self.ode_solver_method = self.config.get('ode_solver_method', 'dopri5')
         self.ode_solver_step_size = self.config.get('ode_solver_step_size', 0.001)
         self.ode_solver_tolerance = self.config.get('ode_solver_tolerance', 1e-6)
+        self.comparison_abs_tolerance = self._comparison_tolerance('comparison_abs_tolerance', 1e-8)
+        self.comparison_rel_tolerance = self._comparison_tolerance('comparison_rel_tolerance', 1e-9)
 
         # SymPy symbols for dynamic evaluation of ODEs
         self.sympy_symbols = {}
@@ -112,6 +114,26 @@ class KeYmaeraGymEnv(gym.Env):
     def _debug_print(self, message):
         if self.debug_mode:
             print(f"DEBUG: {message}")
+
+    def _comparison_tolerance(self, name, default):
+        value = self.config.get(name, default)
+        if (isinstance(value, (bool, np.bool_))
+                or not isinstance(value, (int, float, np.integer, np.floating))
+                or not math.isfinite(value) or value < 0):
+            raise ValueError(f"{name} must be a finite nonnegative number.")
+        return float(value)
+
+    def _numeric_equal(self, left, right):
+        if (isinstance(left, (bool, np.bool_)) or isinstance(right, (bool, np.bool_))):
+            return left == right
+        if (isinstance(left, (int, float, np.integer, np.floating))
+                and isinstance(right, (int, float, np.integer, np.floating))):
+            return math.isclose(left, right, rel_tol=self.comparison_rel_tolerance,
+                                abs_tol=self.comparison_abs_tolerance)
+        return left == right
+
+    def _numeric_not_equal(self, left, right):
+        return not self._numeric_equal(left, right)
 
     # User-defined functions from KeYmaera model
 {user_defined_methods_code_str}
@@ -209,6 +231,10 @@ class KeYmaeraGymEnv(gym.Env):
         elif isinstance(formula, Comparison):
             left_str = self._term_to_python_eval_str_env(formula.left)
             right_str = self._term_to_python_eval_str_env(formula.right)
+            if formula.op in ('=', '=='):
+                return f"self._numeric_equal({left_str}, {right_str})"
+            if formula.op == '!=':
+                return f"self._numeric_not_equal({left_str}, {right_str})"
             op = self._PYTHON_FORMULA_OPS.get(formula.op, formula.op)
             return f"({left_str} {op} {right_str})"
         elif isinstance(formula, BinaryFormulaOp):
@@ -2102,6 +2128,10 @@ class KeYmaeraGymEnv(gym.Env):
                 func_name = node.func.id
             else:
                 raise ValueError(f"Unsupported call in initial condition: {{ast.dump(node)}}")
+
+            if is_method and func_name in ('numeric_equal', 'numeric_not_equal') and len(node.args) == 2:
+                left, right = [convert(arg, local_bindings) for arg in node.args]
+                return left == right if func_name == 'numeric_equal' else left != right
 
             func_def = self._find_z3_function_definition(func_name)
             if func_def is not None:

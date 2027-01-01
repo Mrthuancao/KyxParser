@@ -78,6 +78,36 @@ class TestCar1Training(unittest.TestCase):
         self.assertEqual(velocities[0], 0.0)
         self.assertTrue(all(later > earlier for earlier, later in zip(velocities, velocities[1:])))
 
+    def test_car1_stopping_boundary_tolerates_turning_speed_roundoff(self):
+        env = training.create_environment()
+        self.addCleanup(env.close)
+        env.reset(seed=3)
+        env.time_step = 1.0
+        env.current_state['ep'] = 0.5
+        for velocity in (0.0, 0.1):
+            with self.subTest(velocity=velocity):
+                env.current_state.update({
+                    'x': 10.0, 'y': 10.0, 'v': velocity, 'w': velocity / 5.0, 'a': -0.5,
+                    'r': 5.0, 'dx': -1.0, 'dy': 0.0, 'xc': 10.0, 'yc': 5.0,
+                })
+                self.assertFalse(env._run_continuous_dynamics([]))
+                self.assertEqual(env.current_state['v'], 0.0)
+                self.assertLessEqual(abs(env.current_state['w']), env.comparison_abs_tolerance)
+                self.assertTrue(env._isWellformedDir_impl(
+                    env.current_state['x'], env.current_state['y'], env.current_state['v'],
+                    env.current_state['w'], env.current_state['r'], env.current_state['dx'],
+                    env.current_state['dy'], env.current_state['xc'], env.current_state['yc'],
+                ))
+
+    def test_car1_positive_velocity_keeps_turning_speed(self):
+        env = training.create_environment()
+        self.addCleanup(env.close)
+        env.reset(seed=3)
+        env.current_state.update({'v': 0.5, 'w': 0.1, 'a': 0.0, 'r': 5.0})
+        self.assertFalse(env._run_continuous_dynamics([]))
+        self.assertEqual(env.current_state['v'], 0.5)
+        self.assertEqual(env.current_state['w'], 0.1)
+
     def test_ppo_provider_uses_the_current_environment(self):
         first, second = training.create_environment(), training.create_environment()
         self.addCleanup(first.close)

@@ -71,7 +71,7 @@ Work in this order:
 
 The first milestone is that PPO can select between Car1's two safe-curve alternatives. Keep general nested controllers, nested repair, and the global masking default behind this priority. See [Future Implementation](./future-implementation.md) for the remaining work.
 
-The [active priority list](./priority-list.md) is the current ordered backlog. It may change; completed items are removed from that list and recorded in the implementation diary.
+The [priority list](./priority-list.md) is the current ordered backlog. It may change; completed items move to its **Completed** section and are recorded in the implementation diary.
 
 ## 7. Verification Summary
 
