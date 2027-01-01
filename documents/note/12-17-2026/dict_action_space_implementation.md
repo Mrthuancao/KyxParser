@@ -217,3 +217,8 @@ The automatic branch selection described in this entry was superseded by the gua
 
 - The Car1 script now supports consecutive seeds, retains per-seed results, and reports means, population standard deviations, and ranges for training and evaluation.
 - Paired reward differences report wins, ties, and losses against the random masked baseline. `--seeds 1` preserves a single-seed experiment; `--seed` selects the starting seed.
+
+## 2026-12-31 — Five-action Car1 episodes
+
+- Added a state-carryover test and ran the five-seed comparison with `--horizon 5`. The report now summarizes average episode length across seeds as well as reward and safety rejections.
+- PPO won 4 seeds and lost 1 on average episode return; model safety terminations still varied substantially, so this is not evidence of reliable longer-horizon performance.

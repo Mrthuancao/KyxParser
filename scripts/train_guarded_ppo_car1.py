@@ -272,7 +272,8 @@ def _summarize_training_seeds(runs):
 
 
 def _summarize_evaluation_seeds(runs):
-    metrics = ('average_episode_return', 'rejection_rate', 'safe_curve_rate', 'model_safety_terminations')
+    metrics = ('average_episode_return', 'average_episode_length', 'rejection_rate',
+               'safe_curve_rate', 'model_safety_terminations')
     return {
         agent: {metric: metric_summary(run['evaluation'][agent][metric] for run in runs)
                 for metric in metrics}

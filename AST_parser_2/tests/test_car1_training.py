@@ -4,6 +4,7 @@ from io import StringIO
 from unittest.mock import patch
 
 import numpy as np
+import torch
 
 from scripts import train_guarded_ppo_car1 as training
 
@@ -57,6 +58,26 @@ class TestCar1Training(unittest.TestCase):
         self.assertEqual(first, repeated)
         self.assertNotEqual(training.evaluation_seed(3, 0), training.evaluation_seed(3, 1))
 
+    def test_car1_evaluation_carries_state_across_five_actions(self):
+        env = training.create_environment()
+        self.addCleanup(env.close)
+        env.initial_state_samplers.update({'xo': lambda: 0.0, 'yo': lambda: 0.0})
+        agent = training.create_agent(env)
+        with patch.object(env, 'reset', wraps=env.reset) as reset:
+            with patch.object(agent, 'act', wraps=agent.act) as act:
+                with patch('guarded_choice_ppo.Beta.sample', return_value=torch.tensor([[0.75, 0.5]])):
+                    with patch('guarded_choice_ppo.Categorical.sample',
+                               side_effect=[torch.tensor([2]), torch.tensor([0])] * 5):
+                        records = training.evaluate_episode(env, agent, 5, training.evaluation_seed(3, 0))
+        self.assertEqual(reset.call_count, 1)
+        self.assertEqual(len(records), 5)
+        self.assertTrue(all(record[0] == 2 and not record[3] for record in records))
+        velocity_index = env.observation_variable_names.index('v')
+        velocities = [call.args[0][velocity_index] for call in act.call_args_list]
+        self.assertEqual(len(velocities), 5)
+        self.assertEqual(velocities[0], 0.0)
+        self.assertTrue(all(later > earlier for earlier, later in zip(velocities, velocities[1:])))
+
     def test_ppo_provider_uses_the_current_environment(self):
         first, second = training.create_environment(), training.create_environment()
         self.addCleanup(first.close)
@@ -78,9 +99,10 @@ class TestCar1Training(unittest.TestCase):
                          'average_reward': ppo, 'safe_curve_rate': 0.5},
             'evaluation': {
                 'ppo': {'average_episode_return': ppo, 'rejection_rate': (seed - 3) / 4,
-                        'safe_curve_rate': 0.5, 'model_safety_terminations': 0},
+                        'safe_curve_rate': 0.5, 'model_safety_terminations': 0, 'average_episode_length': 5.0},
                 'random_masked_baseline': {'average_episode_return': 5.0, 'rejection_rate': 0.25,
-                                           'safe_curve_rate': 0.25, 'model_safety_terminations': 0},
+                                           'safe_curve_rate': 0.25, 'model_safety_terminations': 0,
+                                           'average_episode_length': 3.0},
             },
             'comparison': {
                 'ppo_minus_baseline_average_return': ppo - 5.0,
@@ -98,6 +120,7 @@ class TestCar1Training(unittest.TestCase):
         summary = result['summary']
         self.assertEqual(summary['evaluation']['ppo']['average_episode_return']['mean'], 5.0)
         self.assertEqual(summary['evaluation']['random_masked_baseline']['rejection_rate']['mean'], 0.25)
+        self.assertEqual(summary['evaluation']['ppo']['average_episode_length']['mean'], 5.0)
         self.assertEqual(summary['training']['rejection_rate']['mean'], 0.25)
         differences = summary['comparison']['ppo_minus_baseline_average_return']
         self.assertEqual((differences['wins'], differences['ties'], differences['losses']), (1, 1, 1))
