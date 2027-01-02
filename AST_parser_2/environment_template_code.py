@@ -1535,6 +1535,9 @@ class KeYmaeraGymEnv(gym.Env):
             status["reward_delta"] += sub_status["reward_delta"]
             if status["terminated"]:
                 status["info"] = sub_status["info"] or "sequence_terminated"
+                for key in ('failure_predicate', 'failure_expression'):
+                    if key in sub_status:
+                        status[key] = sub_status[key]
                 break
         return status
 
@@ -1630,8 +1633,61 @@ class KeYmaeraGymEnv(gym.Env):
             )
         if not condition_met:
             self._debug_print(f"DEBUG: Test condition '{{program.condition._repr_indented(0)}}' failed. Terminating.")
-            return {"terminated": True, "reward_delta": -100.0, "info": "test_condition_failed"}
+            return {
+                "terminated": True, "reward_delta": -100.0, "info": "test_condition_failed",
+                **self._failure_diagnostic('controller_test', program.condition),
+            }
         return {"terminated": False, "reward_delta": 0.0, "info": ""}
+
+    def _diagnostic_term(self, term):
+        if isinstance(term, VarRef):
+            return term.name
+        if isinstance(term, Literal):
+            if isinstance(term.value, float) and term.value.is_integer():
+                return str(int(term.value))
+            return str(term.value)
+        if isinstance(term, BinaryTermOp):
+            return f"({self._diagnostic_term(term.left)} {term.op} {self._diagnostic_term(term.right)})"
+        if isinstance(term, UnaryTermOp):
+            return f"{term.op}({self._diagnostic_term(term.operand)})"
+        if isinstance(term, FunctionCall):
+            args = ', '.join(self._diagnostic_term(arg) for arg in term.args)
+            return f"{term.name}({args})"
+        return str(term)
+
+    def _diagnostic_formula(self, formula):
+        if isinstance(formula, PredicateCall):
+            args = ', '.join(self._diagnostic_term(arg) for arg in formula.args)
+            return formula.name, f"{formula.name}({args})"
+        if isinstance(formula, Comparison):
+            return None, f"{self._diagnostic_term(formula.left)} {formula.op} {self._diagnostic_term(formula.right)}"
+        if isinstance(formula, BinaryFormulaOp):
+            left = self._diagnostic_formula(formula.left)[1]
+            right = self._diagnostic_formula(formula.right)[1]
+            return None, f"({left} {formula.op} {right})"
+        if isinstance(formula, UnaryFormulaOp):
+            return None, f"{formula.op}({self._diagnostic_formula(formula.operand)[1]})"
+        if isinstance(formula, BooleanLiteral):
+            return None, str(formula.value)
+        return None, str(formula)
+
+    def _failure_diagnostic(self, category, expression=None):
+        diagnostic = {'failure_category': category}
+        if expression is None:
+            return diagnostic
+        if isinstance(expression, str):
+            match = re.fullmatch(r"self[.]_([A-Za-z_][A-Za-z0-9_]*)_impl[(](.*)[)]", expression.strip())
+            if match:
+                diagnostic['failure_predicate'] = match.group(1)
+                diagnostic['failure_expression'] = f"{match.group(1)}({match.group(2)})"
+            else:
+                diagnostic['failure_expression'] = expression
+        else:
+            name, text = self._diagnostic_formula(expression)
+            if name is not None:
+                diagnostic['failure_predicate'] = name
+            diagnostic['failure_expression'] = text
+        return diagnostic
 
     def _execute_controller_assignment(self, program):
         status = {"terminated": False, "reward_delta": 0.0, "info": ""}
@@ -1742,32 +1798,45 @@ class KeYmaeraGymEnv(gym.Env):
         info["action_repaired"] = action_repaired
         info["termination_reason"] = f"control_flow:{status['info']}"
         info["invalid_action_reason"] = status["info"]
+        if status["info"] in ('test_condition_failed', 'no_enabled_control_choice'):
+            info["failure_category"] = "controller_test"
+        elif status["info"] in ('action_value_outside_space', 'invalid_control_choice', 'invalid_control_choice_path'):
+            info["failure_category"] = "invalid_action"
+        for key in ('failure_predicate', 'failure_expression'):
+            if key in status:
+                info[key] = status[key]
         if "failure_stage" in status:
             info["invalid_action_stage"] = status["failure_stage"]
+            info["failure_stage"] = status["failure_stage"]
         info["selected_branch"] = control_action
         if self.render_mode == "human":
             self._render_frame()
         return observation, reward, status["terminated"], False, info
 
     def _model_termination_reason(self):
-        if not self._evaluate_expression(
-            self.config.get('problem', {}).get('goal', 'True'),
-            self.current_state
-        ):
+        goal = self.config.get('problem', {}).get('goal', 'True')
+        if not self._evaluate_expression(goal, self.current_state):
+            self.last_model_failure = self._failure_diagnostic('safety_postcondition', goal)
             return "model_safety_postcondition_violation"
-        if any(
-            not self._evaluate_expression(invariant, self.current_state)
-            for invariant in self.config.get('problem', {}).get('loop_invariants', [])
-        ):
-            return "model_loop_invariant_violation"
+        for invariant in self.config.get('problem', {}).get('loop_invariants', []):
+            if not self._evaluate_expression(invariant, self.current_state):
+                self.last_model_failure = self._failure_diagnostic('loop_invariant', invariant)
+                return "model_loop_invariant_violation"
+        self.last_model_failure = self._failure_diagnostic(
+            'model_termination', self.config.get('termination_condition_body', 'False')
+        )
         return "model_termination_condition"
 
     def _evaluate_step_outcome(self, solver_failed, reward):
         terminated = False
         termination_reason = None
+        self.last_model_failure = None
         if solver_failed:
             terminated = True
             termination_reason = self.last_dynamics_failure_reason or "ode_failure"
+            expression = (self.differential_domain_constraint
+                          if termination_reason == 'ode_domain_violation' else None)
+            self.last_model_failure = self._failure_diagnostic('ode_solver', expression)
             reward += self.config.get('ode_failure_penalty', -100.0)
 
         reward_expr = self.config.get('reward_function_body', '0.0')
@@ -1947,6 +2016,8 @@ class KeYmaeraGymEnv(gym.Env):
         info["action_repaired"] = action_repaired
         info["termination_reason"] = termination_reason
         info["ode_failure_reason"] = self.last_dynamics_failure_reason
+        if terminated and getattr(self, 'last_model_failure', None):
+            info.update(self.last_model_failure)
         return observation, reward, terminated, truncated, info
 
     def step(self, action):

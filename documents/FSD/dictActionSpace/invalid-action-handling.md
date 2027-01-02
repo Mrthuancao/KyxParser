@@ -55,6 +55,17 @@ For a semantic invalid-action termination, include:
 
 These fields must be present for semantic invalid-action failures; values may be `None` only when the corresponding information cannot be determined.
 
+The environment also exposes general failure diagnostics without replacing `termination_reason` or `invalid_action_reason`:
+
+| Key | Meaning |
+| --- | --- |
+| `failure_category` | `controller_test`, `invalid_action`, `loop_invariant`, `safety_postcondition`, `ode_solver`, or `model_termination`. |
+| `failure_stage` | The existing guarded stage when available, such as `disabled_guard`, `later_test`, or `prefix`; `invalid_action_stage` remains available for compatibility. |
+| `failure_predicate` | The named predicate that failed, when available. |
+| `failure_expression` | The failed expression when available, including a readable controller test or model predicate call. |
+
+Controller tests are reported for both guarded and legacy agent-mode controllers. A failed leading guarded test is distinguished from a later test by `invalid_action_stage`. Model failures are reported separately from controller rejections, and ODE domain failures include the domain expression when available.
+
 For a successful repair, include `attempted_action`, the replacement `control_action`, and `action_repaired=True` in `info`. If a repaired branch later fails a safety test, report the repair and reject the action.
 
 ## Acceptance Criteria

@@ -174,6 +174,19 @@ class TestGuardedChoice(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'finite nonnegative'):
                     self._make_guarded_choice_env(**{setting: -1.0})
 
+    def test_guarded_failure_reports_named_predicate(self):
+        model = self._GUARDED_CHOICE_MODEL.replace(
+            'Definitions', 'Definitions\n    Bool safe(Real a) <-> a >= 0;'
+        ).replace('?a >= 0;', '?safe(a);')
+        env = self._make_guarded_choice_env(model)
+        _, _, terminated, _, info = env.step(self._guarded_choice_action(0, -0.5))
+        self.assertTrue(terminated)
+        self.assertEqual(info['failure_category'], 'controller_test')
+        self.assertEqual(info['failure_predicate'], 'safe')
+        self.assertEqual(info['failure_expression'], 'safe(a)')
+        self.assertEqual(info['invalid_action_stage'], 'disabled_guard')
+        self.assertEqual(info['failure_stage'], 'disabled_guard')
+
     @staticmethod
     def _two_value_ppo_model():
         model = TestGuardedChoice._GUARDED_CHOICE_MODEL.replace('a := *;', 'a := *; x := *;')

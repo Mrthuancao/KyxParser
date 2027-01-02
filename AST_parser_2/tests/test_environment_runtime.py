@@ -658,8 +658,44 @@ class TestEnvironmentRuntime(unittest.TestCase):
         self.assertTrue(truncated)
         self.assertEqual(info['termination_reason'], reason)
         self.assertEqual(info['ode_failure_reason'], 'ode_solver_failure' if failed else None)
+        expected_category = {
+            'ode_solver_failure': 'ode_solver',
+            'model_safety_postcondition_violation': 'safety_postcondition',
+            'model_loop_invariant_violation': 'loop_invariant',
+            'model_termination_condition': 'model_termination',
+        }.get(reason)
+        self.assertEqual(info.get('failure_category'), expected_category)
+        if reason == 'model_loop_invariant_violation':
+            self.assertEqual(info['failure_expression'], 'False')
         self.assertEqual(env.current_step_count, 1)
         self.assertEqual(env.global_time_remaining, 4.0)
+
+    def test_model_failures_report_named_postcondition_and_invariant(self):
+        model = KeYmaeraParser(self._STEP_OUTCOMES_MODEL).parse()
+        code = GymnasiumEnvironmentGenerator('NamedFailures').generate_environment_code(model)
+        namespace = {'__name__': 'named_failures_test'}
+        exec(compile(code, '<named-failures>', 'exec'), namespace)
+        env = namespace['KeYmaeraGymEnv'](config_override={
+            'action_space_bounds': {'ar': {'min': '-1', 'max': '1'}},
+        })
+        self.addCleanup(env.close)
+        env.current_state.update({'x': 0.0, 'ar': 0.0})
+        env.last_dynamics_failure_reason = None
+        env._run_continuous_dynamics = lambda action: False
+        env.config['termination_condition_body'] = 'True'
+        env.config['problem']['goal'] = 'self._safe_impl(x)'
+        env._safe_impl = lambda x: False
+        _, _, _, _, info = env.step(np.array([0.0], dtype=np.float32))
+        self.assertEqual(info['failure_category'], 'safety_postcondition')
+        self.assertEqual(info['failure_predicate'], 'safe')
+        self.assertEqual(info['failure_expression'], 'safe(x)')
+        env.config['problem']['goal'] = 'True'
+        env.config['problem']['loop_invariants'] = ['self._loop_impl(x)']
+        env._loop_impl = lambda x: False
+        _, _, _, _, info = env.step(np.array([0.0], dtype=np.float32))
+        self.assertEqual(info['failure_category'], 'loop_invariant')
+        self.assertEqual(info['failure_predicate'], 'loop')
+        self.assertEqual(info['failure_expression'], 'loop(x)')
 
     _STEP_CONTROL_MODEL = '''
         Theorem "step control"
@@ -699,6 +735,8 @@ class TestEnvironmentRuntime(unittest.TestCase):
         self.assertEqual((reward, terminated, truncated), (-100.0, True, False))
         self.assertEqual(info['termination_reason'], 'control_flow:test_condition_failed')
         self.assertEqual(info['control_flow_info'], 'test_condition_failed')
+        self.assertEqual(info['failure_category'], 'controller_test')
+        self.assertEqual(info['failure_expression'], 'x > 0')
         self.assertEqual(env.current_step_count, 0)
         self.assertEqual(dynamics_calls, [])
         self._assert_repaired_and_invalid_actions(env, dynamics_calls)
@@ -717,6 +755,7 @@ class TestEnvironmentRuntime(unittest.TestCase):
         _, reward, terminated, truncated, info = env.step(9)
         self.assertEqual((reward, terminated, truncated), (-100.0, True, False))
         self.assertEqual(info['termination_reason'], 'control_flow:invalid_control_choice')
+        self.assertEqual(info['failure_category'], 'invalid_action')
         self.assertFalse(info['action_repaired'])
         self.assertEqual(env.current_step_count, 1)
 

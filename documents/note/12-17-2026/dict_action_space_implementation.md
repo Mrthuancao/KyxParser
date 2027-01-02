@@ -230,3 +230,8 @@ The automatic branch selection described in this entry was superseded by the gua
 - Added configurable numeric equality tolerances to generated environments: absolute `1e-8` and relative `1e-9` by default. `=` and `!=` use the same rule; strict inequalities remain unchanged. No model-specific variable resets are needed.
 - Regression tests cover stopping from rest and from positive velocity, and confirm that tiny roundoff is accepted without modifying `w`. The obstacle safety inequalities remain unchanged.
 - Reran five seeds with `--horizon 5`: PPO won all five comparisons, and neither agent had model-safety terminations. Seed 7 completed all 40 evaluation actions without rejection.
+
+## 2027-01-01 — General failure diagnostics
+
+- Added `failure_category`, `failure_predicate`, and `failure_expression` to environment step diagnostics without replacing existing termination reasons or guarded stages.
+- Controller tests, loop invariants, safety postconditions, and ODE failures now have distinct categories. Named predicates and readable controller expressions are reported when available.
